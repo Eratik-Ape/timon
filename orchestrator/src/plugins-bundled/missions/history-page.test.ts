@@ -210,19 +210,24 @@ const openPerm = rich.ins('permission_request', { id: 'perm-open', tool_name: 'B
 const adapted = rich.ins('permission_timeout_adapted', { id: 'perm-open', expires_at: 99 });
 rich.ins('permission_request', { id: 'perm-done', tool_name: 'Edit' });
 rich.ins('permission_resolved', { id: 'perm-done', behavior: 'allow' });
+const openElic = rich.ins('elicitation_request', { id: 'elic-open', serverName: 'github', mode: 'form' });
+rich.ins('elicitation_request', { id: 'elic-done', serverName: 'github', mode: 'form' });
+rich.ins('elicitation_resolved', { id: 'elic-done', action: 'accept' });
 const openCmd = rich.ins('command_request', { id: 'cmd-open', command: 'ls', status: 'pending' });
 rich.ins('ui_document', { id: 'doc-shown', status: 'shown' });
 rich.ins('user', user([{ type: 'text', text: 'last typed words' }]));
 rich.ins('user', { ...user('a task return'), origin: { kind: 'task_return' } });
 rich.ins('result', { type: 'result', total_cost_usd: 0.25, usage: { input_tokens: 7, output_tokens: 3 }, context_tokens: 4321 });
 const lateCard = rich.ins('layout_proposal', { id: 'layout-late', status: 'pending' });
+const lateElic = rich.ins('elicitation_request', { id: 'elic-late', serverName: 'github', mode: 'form' });
 const cut = rich.ins('assistant', says('the tail starts here'));
 rich.ins('layout_proposal_resolved', { id: 'layout-late', status: 'applied' });
 rich.ins('command_request_resolved', { id: 'cmd-open', status: 'allow' });
+rich.ins('elicitation_resolved', { id: 'elic-late', action: 'cancel' });
 rich.ins('assistant', says('and ends here'));
 
 test('the prelude holds what the rows before the cut would have left behind', async () => {
-  const { json } = await get(`/api/missions/${rich.id}?tail=4`);
+  const { json } = await get(`/api/missions/${rich.id}?tail=5`);
   assert.equal(json.oldest_event_id, cut);
   const p = json.prelude!;
   assert.equal(p.session_id, 'sess-1');
@@ -238,14 +243,15 @@ test('the prelude holds what the rows before the cut would have left behind', as
 });
 
 test('the prelude replays the last rate limit of each window and the cards still waiting', async () => {
-  const p = (await get(`/api/missions/${rich.id}?tail=4`)).json.prelude!;
+  const p = (await get(`/api/missions/${rich.id}?tail=5`)).json.prelude!;
   const kinds = p.events.map((e) => `${e.type}:${String(e.payload.id ?? (e.payload.rate_limit_info as { status?: string } | undefined)?.status)}`);
   assert.deepEqual(kinds, [
     'rate_limit_event:allowed_warning',
     'permission_request:perm-open',
     'permission_timeout_adapted:perm-open',
-  ], 'no settled card, no shown-only document; a command settled after the cut is not waiting');
-  assert.deepEqual(p.events.map((e) => e.id).slice(1), [openPerm, adapted]);
+    'elicitation_request:elic-open',
+  ], 'no settled card, no shown-only document; a command or an elicitation settled after the cut is not waiting');
+  assert.deepEqual(p.events.map((e) => e.id).slice(1), [openPerm, adapted, openElic]);
   assert.ok(!p.events.some((e) => e.id === openCmd));
 });
 
@@ -253,13 +259,14 @@ test('an older page carries the later resolutions of its cards', async () => {
   const older = (await get(`/api/missions/${rich.id}?tail=3&before=${cut}`)).json;
   assert.ok(older.events?.some((e) => e.id === lateCard));
   const resolved = (older.resolutions ?? []).map((e) => `${e.type}:${String(e.payload.id)}`);
-  assert.deepEqual(resolved, ['layout_proposal_resolved:layout-late']);
+  assert.ok(older.events?.some((e) => e.id === lateElic));
+  assert.deepEqual(resolved, ['layout_proposal_resolved:layout-late', 'elicitation_resolved:elic-late']);
   const oldest = (await get(`/api/missions/${rich.id}?tail=200&before=${cut}`)).json;
   assert.ok(!oldest.events?.some((e) => e.type === 'rate_limit_event' || e.payload.subtype === 'init'), 'an older page leaves the state rows to the prelude');
   assert.ok(oldest.events?.some((e) => e.type === 'model_switch'), 'the switch notices stay in the thread');
   assert.deepEqual(
     (oldest.resolutions ?? []).map((e) => `${e.type}:${String(e.payload.id)}`),
-    ['layout_proposal_resolved:layout-late', 'command_request_resolved:cmd-open'],
+    ['layout_proposal_resolved:layout-late', 'command_request_resolved:cmd-open', 'elicitation_resolved:elic-late'],
   );
 });
 

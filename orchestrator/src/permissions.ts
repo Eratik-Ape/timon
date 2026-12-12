@@ -58,6 +58,7 @@ import {
 } from './script-preview.js';
 import type { PushFanoutResult } from './notifications.js';
 import { ownerCanPaste, pasteReply, shellCommandOf, takeCommandGrant } from './plugins-bundled/terminal-web/command-requests.js';
+import { listElicitations } from './elicitations.js';
 import { emitQuestionEvent, type FormQuestionKind, type FormQuestionSnapshot, type QuestionActor, type QuestionSnapshot } from './question-bus.js';
 import { formMessageOf, postAgentMessage, withoutFormMessage } from './chat-post.js';
 
@@ -277,14 +278,38 @@ export type PendingPermissionSummary = {
   count: number;
 };
 
-function summaryOf(oldest: Pending, count: number, now: number): PendingPermissionSummary {
-  const expiresAt = oldest.timeout_ms > 0 ? oldest.created_at + oldest.timeout_ms : null;
+/** A card a person has to answer, whichever list it lives in. */
+type WaitingCard = { mission_id: string; kind: PendingPermissionSummary['kind']; tool_name: string; created_at: number; expires_at: number | null };
+
+/**
+ * Permission cards, `ask_user` forms and MCP elicitations: the three of them
+ * stop a mission on a person, so the task's "waiting" line counts all of them.
+ * An elicitation has no tool; it reads as a question.
+ */
+function waitingCards(): WaitingCard[] {
+  const out: WaitingCard[] = [];
+  for (const p of PENDING.values()) {
+    out.push({
+      mission_id: p.mission_id,
+      kind: p.tool_name === 'ask_user' ? 'question' : 'permission',
+      tool_name: p.tool_name,
+      created_at: p.created_at,
+      expires_at: p.timeout_ms > 0 ? p.created_at + p.timeout_ms : null,
+    });
+  }
+  for (const e of listElicitations()) {
+    out.push({ mission_id: e.missionId, kind: 'question', tool_name: 'elicitation', created_at: e.createdAt, expires_at: e.expiresAt });
+  }
+  return out;
+}
+
+function summaryOf(oldest: WaitingCard, count: number, now: number): PendingPermissionSummary {
   return {
-    kind: oldest.tool_name === 'ask_user' ? 'question' : 'permission',
+    kind: oldest.kind,
     tool_name: oldest.tool_name,
     since: oldest.created_at,
-    expires_at: expiresAt,
-    remaining_ms: expiresAt === null ? null : Math.max(0, expiresAt - now),
+    expires_at: oldest.expires_at,
+    remaining_ms: oldest.expires_at === null ? null : Math.max(0, oldest.expires_at - now),
     count,
   };
 }
@@ -295,9 +320,9 @@ export function pendingPermissionSummary(
   now: number = Date.now(),
 ): PendingPermissionSummary | null {
   if (!missionId) return null;
-  let oldest: Pending | null = null;
+  let oldest: WaitingCard | null = null;
   let count = 0;
-  for (const p of PENDING.values()) {
+  for (const p of waitingCards()) {
     if (p.mission_id !== missionId) continue;
     count += 1;
     if (!oldest || p.created_at < oldest.created_at) oldest = p;
@@ -310,8 +335,8 @@ export function pendingPermissionSummary(
  * looks up each running task here instead of scanning every card per task.
  */
 export function pendingPermissionSummaries(now: number = Date.now()): Map<string, PendingPermissionSummary> {
-  const groups = new Map<string, { oldest: Pending; count: number }>();
-  for (const p of PENDING.values()) {
+  const groups = new Map<string, { oldest: WaitingCard; count: number }>();
+  for (const p of waitingCards()) {
     const group = groups.get(p.mission_id);
     if (!group) { groups.set(p.mission_id, { oldest: p, count: 1 }); continue; }
     group.count += 1;
