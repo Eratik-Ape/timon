@@ -103,20 +103,19 @@ function agentNote(name, value) {
 }
 async function command(action, extra = {}) {
   if (!token) throw new Error('A mission token is required. No fallback browser is permitted.');
-  let response;
   try {
     // Longer than the daemon's own wait for the desktop (NATIVE_BROWSER_COMMAND_TIMEOUT_MS), so its answer arrives first.
-    response = await fetch(`${origin}/api/native-browser/mission/command`, {
+    const response = await fetch(`${origin}/api/native-browser/mission/command`, {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify({ ...extra, action }), signal: AbortSignal.timeout(COMMAND_TIMEOUT_MS), redirect: 'error',
     });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || `Browser request failed (${response.status}).`);
+    return body.result;
   } catch (error) {
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw new Error(COMMAND_TIMEOUT_NOTE);
     throw error;
   }
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.error || `Browser request failed (${response.status}).`);
-  return body.result;
 }
 const snapshotScript = `(() => {
   document.querySelectorAll('[data-timon-browser-uid]').forEach(el => el.removeAttribute('data-timon-browser-uid'));

@@ -83,7 +83,7 @@ function providerRefusal(code: unknown): ApiErrorBody | null {
  * 15 s each on the desktop, after the commands queued before it on the same browser: 20 s cut
  * slow pages short (incident of 12/12/2026). The agent's MCP waits a little longer than this.
  */
-export const NATIVE_BROWSER_COMMAND_TIMEOUT_MS = 40_000;
+export const NATIVE_BROWSER_COMMAND_TIMEOUT_MS = 45_000;
 
 /** A desktop that answers too slowly is busy, not gone: the agent may retry once, unlike a closed desktop. */
 export function browserCommandTimeout(): ApiErrorBody {

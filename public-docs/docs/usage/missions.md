@@ -418,6 +418,12 @@ An agent's browser panel follows the conversation the chat shows for that agent:
 
 Agents can also debug the page you share with them: `list_console_messages` and `get_console_message` read the console and uncaught errors, `list_network_requests` and `get_network_request` inspect requests and responses, `emulate` throttles the network or the CPU, and `performance_start_trace` / `performance_stop_trace` return a summary of load timing and Core Web Vitals. Recording starts the first time an agent asks for it on a tab. Cookie and authorization headers are always hidden from the agent. A throttled page is throttled for you too, until the agent sets `emulate` back to `No emulation`.
 
+### Two projects at once
+
+Agents on different browser profiles can browse at the same time. Each profile keeps its own sign-ins and open tabs. Agents using the same profile share its open tabs, including the active tab.
+
+When a page takes too long to answer a command, the agent can take a fresh snapshot to check the page before trying again. A slow page in one profile does not make another profile wait.
+
 ### Teaching an agent a flow
 
 Press **●** in the address bar to record what you do in the browser, review the steps, then let an agent turn them into a skill it can replay: see [Teach an agent by recording a browser flow](browser-recording.md).
