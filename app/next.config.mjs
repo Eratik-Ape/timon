@@ -1,5 +1,6 @@
+import { lstatSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** Staging dir for `timon-dev rebuild --app`: the live `.next` stays up
@@ -9,6 +10,21 @@ const distDir = process.env.NEXT_DIST_DIR || '.next';
 
 /** This folder, absolute: the root Next traces server files from. */
 const appDir = dirname(fileURLToPath(import.meta.url));
+
+function containsPath(root, target) {
+  const fromRoot = relative(root, target);
+  return fromRoot !== '..' && !fromRoot.startsWith(`..${sep}`) && !isAbsolute(fromRoot);
+}
+
+const nodeModules = join(appDir, 'node_modules');
+const linkedRoot = lstatSync(nodeModules, { throwIfNoEntry: false })?.isSymbolicLink()
+  ? dirname(realpathSync(nodeModules))
+  : undefined;
+// In a worktree the dependency link can point at a separate checkout. Add its
+// parent so packages under node_modules can resolve their sibling packages.
+// For a link to a workspace ancestor, one root already covers both trees.
+const turbopackRoot = linkedRoot && containsPath(linkedRoot, appDir) ? linkedRoot : appDir;
+const additionalRoot = linkedRoot && !containsPath(turbopackRoot, linkedRoot) ? linkedRoot : undefined;
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
@@ -24,6 +40,16 @@ const nextConfig = {
   // under that path: `scripts/build-server.mjs` and the desktop packaging
   // expect `server.js` and `node_modules` at its root.
   outputFileTracingRoot: appDir,
+  turbopack: {
+    root: turbopackRoot,
+    rules: {
+      // Turbopack recognises the CommonJS branches of these UMD wrappers.
+      '**/src/vendor/vault-graph/{graphology.umd.min,sigma.min}.js': { type: 'ecmascript' },
+    },
+  },
+  // Next allows localhost by default. The other loopback hosts also serve
+  // the app, and Next checks the browser's Origin on HMR sockets.
+  allowedDevOrigins: ['127.0.0.1', '[::1]'],
   // Next 15 installs sharp (and its libvips binaries) for the image optimizer,
   // which is off (`images.unoptimized` below): a package would carry ~37 MB of
   // native decoders that nothing loads.
@@ -74,6 +100,7 @@ const nextConfig = {
   serverExternalPackages: ['better-sqlite3'],
   experimental: {
     externalDir: true,
+    ...(additionalRoot ? { turbopackAdditionalRoots: { dependencies: { path: additionalRoot } } } : {}),
     // Next loads every route (455) at start by default, synchronously, before
     // the custom server listens: about 1 400 server files. On a Windows
     // machine just updated, Defender scans each one at its first opening, and

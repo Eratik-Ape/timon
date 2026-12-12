@@ -1,10 +1,7 @@
 /**
- * The app stays on webpack under Next 16: `next.config.mjs` carries a
- * `webpack()` hook (the vault-graph UMD rule, `BundleModulesPlugin`) that
- * Turbopack ignores. `next build` and the custom server pick their bundler
- * separately, so both are pinned here: a custom server created without
- * `webpack: true` sets `TURBOPACK`, and Next then compiles dev with Turbopack
- * and loads the Turbopack runtime in production, whatever the build used.
+ * Next 16 chooses the custom server's runtime separately from the build.
+ * Development uses Turbopack, while the production runtime must match the
+ * webpack artifacts from the build script.
  *
  * These tests read the behaviour of the Next that `node_modules` resolves. A
  * worktree whose `node_modules` still holds Next 15 (no `webpack` option, no
@@ -32,11 +29,11 @@ test('node_modules resolves the Next that package.json pins', () => {
   );
 });
 
-function turbopackAfter(options: { webpack?: boolean; turbopack?: boolean }): string | undefined {
+function turbopackAfter(dev: boolean, options: { webpack?: boolean; turbopack?: boolean }): string | undefined {
   const before = process.env.TURBOPACK;
   delete process.env.TURBOPACK;
   try {
-    next({ dev: false, dir: process.cwd(), ...options });
+    next({ dev, dir: process.cwd(), ...options });
     return process.env.TURBOPACK;
   } finally {
     if (before === undefined) delete process.env.TURBOPACK;
@@ -44,24 +41,24 @@ function turbopackAfter(options: { webpack?: boolean; turbopack?: boolean }): st
   }
 }
 
-test('a custom server without a bundler flag gets Turbopack', () => {
-  assert.ok(turbopackAfter({}), 'Next no longer selects Turbopack by default: this pin can go');
+test('the custom development server defaults to Turbopack', () => {
+  assert.ok(turbopackAfter(true, {}));
 });
 
 // `turbopack: false` reads like an opt-out but is not one: `createServer` only
 // tests the flag for truthiness, then falls back to `TURBOPACK=auto` unless
 // `webpack` is set (`next/dist/server/next.js`, `createServer`).
 test('turbopack: false is not an opt-out, Turbopack stays selected', () => {
-  assert.ok(turbopackAfter({ turbopack: false }));
+  assert.ok(turbopackAfter(false, { turbopack: false }));
 });
 
 test('a custom server created with webpack: true stays on webpack', () => {
-  assert.equal(turbopackAfter({ webpack: true }), undefined);
+  assert.equal(turbopackAfter(false, { webpack: true }), undefined);
 });
 
-test('server.ts and the build script both ask for webpack', () => {
+test('server.ts asks for webpack only when serving a production build', () => {
   const server = readFileSync(join(process.cwd(), 'src', 'server.ts'), 'utf8');
-  assert.match(server, /next\(\{[^}]*webpack: true/);
+  assert.match(server, /next\(\{[^}]*webpack: !dev\b/);
   const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { scripts: Record<string, string> };
   assert.match(pkg.scripts.build ?? '', /^next build --webpack\b/);
 });

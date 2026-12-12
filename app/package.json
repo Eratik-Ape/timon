@@ -5,7 +5,7 @@
   "private": true,
   "scripts": {
     "predev": "node scripts/build-locales.mjs --pseudo",
-    "dev": "tsx src/server.ts",
+    "dev": "tsx --require ./scripts/development-env.cjs src/server.ts",
     "prebuild": "node scripts/build-locales.mjs",
     "build": "next build --webpack && node scripts/build-server.mjs",
     "start": "tsx --require ./scripts/production-env.cjs src/server.ts",
