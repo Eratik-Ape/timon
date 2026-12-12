@@ -287,15 +287,30 @@ async function checkPrivatePaths(repo: string, range3: string): Promise<PrCheck>
   const diff = await gitRead(repo, ['diff', '--name-only', '-z', '--no-renames', range3]);
   if (diff.code !== 0) return { name: 'private_paths', ok: false, detail: 'cannot list the files the branch changes' };
   const paths = diff.stdout.split('\0').filter(Boolean);
-  // Each top-level folder once, then each file at the root: a file inside an
-  // ignored folder is ignored even when no rule names it.
-  const candidates = [...new Set(paths.map((p) => (p.includes('/') ? `${p.slice(0, p.indexOf('/'))}/` : p)))];
-  if (candidates.length === 0) return { name: 'private_paths', ok: true, detail: 'the branch changes no file' };
-  const r = await gitRead(repo, ['check-ignore', '--no-index', '--', ...candidates]);
-  // 0: some are ignored, 1: none is; anything else is an error, which refuses.
-  if (r.code === 1) return { name: 'private_paths', ok: true, detail: 'no file of the diff is one the repository ignores' };
-  if (r.code !== 0) return { name: 'private_paths', ok: false, detail: 'cannot check the files of the diff against the ignore rules' };
-  const ignored = r.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (paths.length === 0) return { name: 'private_paths', ok: true, detail: 'the branch changes no file' };
+  // The files themselves, never a folder with a trailing slash: git matches a
+  // blank (CRLF or spaces-only) .gitignore line against every "dir/" and would
+  // refuse a legitimate subfolder. A file inside an ignored folder is still
+  // reported, since git checks the parent folders of the path it is given.
+  // Batched so a large diff stays under the command-line limit of Windows.
+  const ignored: string[] = [];
+  const batches: string[][] = [];
+  let current: string[] = [];
+  let size = 0;
+  for (const p of paths) {
+    if (current.length > 0 && size + p.length > 8000) { batches.push(current); current = []; size = 0; }
+    current.push(p);
+    size += p.length + 1;
+  }
+  batches.push(current);
+  for (const batch of batches) {
+    const r = await gitRead(repo, ['check-ignore', '--no-index', '--', ...batch]);
+    // 0: some are ignored, 1: none is; anything else is an error, which refuses.
+    if (r.code === 1) continue;
+    if (r.code !== 0) return { name: 'private_paths', ok: false, detail: 'cannot check the files of the diff against the ignore rules' };
+    ignored.push(...r.stdout.split('\n').map((l) => l.trim()).filter(Boolean));
+  }
+  if (ignored.length === 0) return { name: 'private_paths', ok: true, detail: 'no file of the diff is one the repository ignores' };
   return {
     name: 'private_paths',
     ok: false,
