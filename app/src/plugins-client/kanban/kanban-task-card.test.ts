@@ -217,6 +217,19 @@ test('a blocked or interrupted task says why in the context zone, and a finished
   }
 });
 
+test('a blocked task that started a mission keeps the button to open it', async () => {
+  const m = await mount();
+  try {
+    await m.render(task({ status: 'BLOCKED', blocked_reason: 'The mission failed', mission_id: 'm-3' }));
+    assert.ok(m.zone('actions')?.querySelector('[aria-label="Open the mission"]'), 'the failed mission can be opened');
+
+    await m.render(task({ status: 'BLOCKED', blocked_reason: 'Waits for a review' }));
+    assert.equal(m.zone('actions'), null, 'no mission, no button');
+  } finally {
+    await m.unmount();
+  }
+});
+
 test('a ready task the dispatcher holds says why and since when, and loses it once it starts', async () => {
   const m = await mount();
   try {
