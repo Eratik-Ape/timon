@@ -1672,13 +1672,43 @@ function readyIds(candidates: readonly TaskRow[]): string[] {
   return candidates.filter((t) => !isMirrorTask(t) && depsGate(t).ok).map((t) => t.id);
 }
 
-async function dispatch(): Promise<void> {
-  const tick = new DispatchWaitTick();
-  try {
-    await dispatchTick(tick);
-  } finally {
-    tick.publish();
+/** The dispatch pass running, if any, and when it started. */
+let dispatchInFlight: { pass: Promise<void>; startedAt: number } | null = null;
+/** Past this, a pass is taken for stuck and no longer holds the next ones back. */
+export const DISPATCH_PASS_STUCK_MS = 30 * 60_000;
+
+/**
+ * One dispatch pass at a time. A pass awaits git for each task it launches
+ * (worktree checkout, dependency links, a fetch of the integration base), so a
+ * burst of tasks outlasts the interval; the next tick then read the same queue
+ * and prepared the worktree of a task the running pass was preparing, and the
+ * loser blocked it with `task_worktree_unavailable` (TODO #1350). A tick that
+ * finds a pass running joins it: the tick after it picks up what is left.
+ * A pass stuck on an await that never settles must not stop dispatching for
+ * good: past {@link DISPATCH_PASS_STUCK_MS} a new one starts beside it, the
+ * per-task worktree queue and the reservation keeping them apart.
+ */
+export function dispatch(now = Date.now()): Promise<void> {
+  if (dispatchInFlight) {
+    if (now - dispatchInFlight.startedAt < DISPATCH_PASS_STUCK_MS) {
+      console.log('[dispatcher] tick skipped: the previous pass is still running');
+      return dispatchInFlight.pass;
+    }
+    console.warn(`[dispatcher] the pass started ${Math.round((now - dispatchInFlight.startedAt) / 60_000)} min ago has not ended: starting a new one`);
   }
+  const tick = new DispatchWaitTick();
+  const pass = (async () => {
+    try {
+      await dispatchTick(tick);
+    } finally {
+      tick.publish();
+    }
+  })();
+  const entry = { pass, startedAt: now };
+  dispatchInFlight = entry;
+  const release = (): void => { if (dispatchInFlight === entry) dispatchInFlight = null; };
+  void pass.then(release, release);
+  return pass;
 }
 
 async function dispatchTick(tick: DispatchWaitTick): Promise<void> {
