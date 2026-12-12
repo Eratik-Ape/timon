@@ -1454,6 +1454,13 @@ export async function blockIfSharedCheckout(
   if (!inRepository) return false;
   const cause = worktreeFailures.get(task.id) ?? 'no worktree could be prepared';
   worktreeFailures.delete(task.id);
+  // The row this pass read may be stale: another pass, or a person, may have
+  // taken the task meanwhile. Blocking it then would stop a running mission's
+  // task (TODO #1350); this pass only launches nothing.
+  if (dbApi.getTask(task.id)?.status !== 'PENDING') {
+    console.log(`[dispatcher] task ${task.id} skipped: no worktree here (${cause}), and the task is no longer PENDING`);
+    return true;
+  }
   const reason =
     `No worktree for this ${task.type} task (${cause}). It was not started: in the agent's own ` +
     `folder it would write to the checkout every agent shares. Fix the cause, then retry the task.`;
