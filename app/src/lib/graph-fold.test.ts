@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { foldedStates, foldsHiding, foldView, parseFoldOverrides, toggleFold } from './graph-fold';
+import { foldedStates, foldsHiding, foldView, parseFoldOverrides, pulseRingLit, toggleFold } from './graph-fold';
 
 const ids = ['main', 'pole', 'lead', 'coder', 'reviewer', 'solo'];
 const links = [
@@ -58,6 +58,27 @@ test('the busiest state wins and a hidden idle agent never dims its owner', () =
   assert.equal(foldedStates(busy, v.hiddenOwner).get('pole'), 'needs_action');
   const quiet = new Map([['pole', 'thinking'], ['coder', 'idle'], ['reviewer', 'done']]);
   assert.equal(foldedStates(quiet, v.hiddenOwner).get('pole'), 'thinking');
+});
+
+test('the pulse ring goes out when the turn ends, the mission ends or leaves the list', () => {
+  const open = foldView(ids, links, () => false);
+  const ringOf = (states: Map<string, string>, id: string) => pulseRingLit(foldedStates(states, open.hiddenOwner).get(id));
+  // A persistent mission: working, then its turn ends while the process stays up.
+  assert.equal(ringOf(new Map([['coder', 'thinking']]), 'coder'), true);
+  assert.equal(ringOf(new Map([['coder', 'needs_action']]), 'coder'), true);
+  assert.equal(ringOf(new Map([['coder', 'idle']]), 'coder'), false);
+  // Ended, then aged out of the active list (or killed, or still filed under an old name).
+  assert.equal(ringOf(new Map([['coder', 'done']]), 'coder'), false);
+  assert.equal(ringOf(new Map(), 'coder'), false);
+  assert.equal(ringOf(new Map([['old-name.coder', 'thinking']]), 'coder'), false);
+});
+
+test('a folded node stops pulsing once the hidden agent it stood for stops', () => {
+  const folded = foldView(ids, links, (id) => id === 'lead');
+  const ringOf = (states: Map<string, string>) => pulseRingLit(foldedStates(states, folded.hiddenOwner).get('lead'));
+  assert.equal(ringOf(new Map([['coder', 'thinking']])), true);
+  assert.equal(ringOf(new Map([['coder', 'idle']])), false);
+  assert.equal(ringOf(new Map()), false);
 });
 
 test('an agent created under a folded lead becomes visible once its folds open (TIM-0031)', () => {

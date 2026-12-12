@@ -71,7 +71,7 @@ import {
   serializePins,
   totalOffset,
 } from '@/lib/graph-pins';
-import { FOLD_STORAGE_KEY, foldedStates, foldsHiding, foldView, parseFoldOverrides, toggleFold } from '@/lib/graph-fold';
+import { FOLD_STORAGE_KEY, foldedStates, foldsHiding, foldView, parseFoldOverrides, pulseRingLit, toggleFold } from '@/lib/graph-fold';
 import { AGENTS_CHANGED_EVENT, rekeyAgent, type AgentRename } from '@/lib/agents-changed';
 import { agentLabel } from '@/lib/agent-label';
 import { missionDisplayTitle, type MissionTitleFields } from '@/lib/mission-title';
@@ -539,14 +539,10 @@ export function AgentsClient() {
         }
         const ring = g.querySelector('.pulse-ring');
         if (ring) {
-          let on = s === 'thinking' || s === 'needs_action' ? true : s === 'done' ? false : null;
-          // A ring lit only by a hidden agent goes dark once the fold opens
-          // or that agent stops, where an agent's own state leaves it as is.
-          const byFold = on === true && s !== liveStatesRef.current.get(id);
-          if (on === null && g.hasAttribute('data-fold-lit')) on = false;
-          if (byFold) g.setAttribute('data-fold-lit', '');
-          else g.removeAttribute('data-fold-lit');
-          if (on !== null && ring.classList.contains('on') !== on) ring.classList.toggle('on', on);
+          // The poll is the only judge: a turn that ended (`idle`) or a
+          // mission gone from the list puts the ring out, not only `done`.
+          const on = pulseRingLit(s);
+          if (ring.classList.contains('on') !== on) ring.classList.toggle('on', on);
         }
       });
       paintStyleRef.current?.();
