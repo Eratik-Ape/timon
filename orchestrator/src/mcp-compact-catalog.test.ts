@@ -113,3 +113,25 @@ test('tool_help answers with the normal definition of a timon tool, in the compa
   assert.equal((await call(true, 'no_such_tool')).get(1)?.result?.isError, true);
   assert.equal((await call(false, 'kanban_add')).get(1)?.result?.isError, true, 'unknown to a client of the normal catalogue');
 });
+
+test('timon_http_call relays both file forms as paths for the daemon to read', async () => {
+  const { runTool } = await import('../bin/timon-mcp-catalog.mjs');
+  const path = join(HOME, 'not-present.webp');
+  const multipart = { files: { file: path } };
+  const body = { imageBase64: { $file_base64: path } };
+  const base = { identity: 'BLOG_API_KEY', method: 'POST', path: '/cover' };
+  for (const upload of [{ multipart }, { body }]) {
+    const args = { ...base, ...upload };
+    const ctx = {
+      call: async (method: string, route: string, payload: unknown) => {
+        assert.equal(method, 'POST');
+        assert.equal(route, '/api/secrets/broker/http');
+        assert.deepEqual(payload, args);
+        return { status: 201 };
+      },
+      env: { missionId: 'm-upload' },
+      hostFiles: false,
+    };
+    assert.deepEqual(await runTool('timon_http_call', args, ctx), { status: 201 });
+  }
+});

@@ -42,10 +42,13 @@ const base = `http://127.0.0.1:${port}`;
 
 test.after(() => { server.close(); });
 
-async function call(method: string, path: string, payload?: unknown): Promise<{ status: number; text: string }> {
+async function call(method: string, path: string, payload?: unknown, mission?: string): Promise<{ status: number; text: string }> {
   const res = await fetch(`${base}${path}`, {
     method,
-    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    headers: {
+      authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json',
+      ...(mission ? { 'x-timon-mission': mission } : {}),
+    },
     ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
   });
   return { status: res.status, text: await res.text() };
@@ -228,6 +231,22 @@ test('an unknown identity is a 404, a denied host a 403 — and neither leaks a 
   assert.equal(denied.status, 403);
   assert.equal(denied.text.includes(BROKER_VALUE), false);
   assert.equal(JSON.parse(denied.text).code, 'host-denied');
+});
+
+test('a mission named only by header cannot authorize file uploads', async () => {
+  brokered('ROUTE_UPLOAD');
+  dbApi.createMission('m-claimed-upload', 'upload.agent', 'upload');
+  const args = { identity: 'ROUTE_UPLOAD', method: 'POST', path: '/cover' };
+  for (const upload of [
+    { multipart: { files: { file: 'cover.webp' } } },
+    { body: { imageBase64: { $file_base64: 'cover.webp' } } },
+  ]) {
+    const result = await call('POST', '/api/secrets/broker/http', { ...args, ...upload }, 'm-claimed-upload');
+    assert.equal(result.status, 403, result.text);
+    assert.equal(JSON.parse(result.text).code, 'file-denied');
+  }
+  const invalid = await call('POST', '/api/secrets/broker/http', { ...args, multipart: { files: { file: 123 } } });
+  assert.equal(invalid.status, 400);
 });
 
 test('the journal route serves the facts of use, never a value', async () => {

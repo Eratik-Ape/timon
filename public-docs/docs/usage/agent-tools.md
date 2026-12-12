@@ -373,6 +373,40 @@ A list left out keeps what your menu has; a page neither list names shows at the
 
 The secret never reaches the agent's environment, its command lines or the response. Only the hosts declared on the secret can be reached, the credential header cannot be overridden, redirects are not followed, and every call is journalled. Grant a secret to a project or an agent on the **Secrets** page; without a grant the call is refused. `git` can use the same vault through `git config credential.helper "timon git-credential"`.
 
+#### Uploading a local file with `timon_http_call`
+
+For a blog cover sent as multipart, pass the file path in `files` and the alt text in `fields`.
+
+```json
+{
+  "identity": "BLOG_API_KEY",
+  "method": "POST",
+  "path": "/api/v1/blog/posts/my-post/cover",
+  "multipart": {
+    "fields": { "coverImageAlt": "A view across the harbour" },
+    "files": { "file": "/absolute/path/cover.webp" }
+  }
+}
+```
+
+Pass `multipart` in place of `body` and let Timon set the request's Content-Type and boundary. For each file part, Timon detects common image and video types from the bytes and uses `application/octet-stream` for other files. To supply a type, write `"file": { "path": "/absolute/path/cover.webp", "contentType": "image/webp" }`.
+
+If the endpoint expects JSON, pass a `body` with a `"$file_base64"` reference wherever it expects a base64 string. Timon replaces each reference with the encoded bytes, including inside nested objects or arrays.
+
+```json
+{
+  "identity": "BLOG_API_KEY",
+  "method": "POST",
+  "path": "/api/v1/blog/posts/my-post/cover",
+  "body": {
+    "imageBase64": { "$file_base64": "/absolute/path/cover.webp" },
+    "coverImageAlt": "A view across the harbour"
+  }
+}
+```
+
+A running local mission can upload up to 16 files with a combined size of 10 MiB. Use absolute paths on the daemon's machine, under the mission's working directory, its granted extra folders or its own `TMPDIR`. Timon refuses parent segments, links that escape those folders, hidden entries and protected credential paths. The journal stores each file's name, size and SHA-256. For file uploads, `status` and `host` are returned with an empty `body` so any echoed file content stays out of the conversation.
+
 ### The setup conversation
 
 Right after installation, your main agent builds itself in a conversation with you. These tools exist for that, and they work **only** in that conversation, while the step is pending: they are refused anywhere else, and they change nothing but the agent itself and the TIMs it creates with you.

@@ -66,6 +66,7 @@ import { forgetMissionFence, missionFenced, prepareMissionLaunch, recordMissionF
 import { credentialAccountOf } from './backends/host-sign-in.js';
 import { setAcpFenceSource } from './backends/acp/provider.js';
 import type { FenceTarget } from './host/isolation.js';
+import { missionUploadScope, type MissionUploadScope } from './host/mission-upload.js';
 import { journalDirectSkillReads } from './skill-reads.js';
 import { clearToolLoop, noteToolLoop, toolLoopWarning } from './tool-loop-guard.js';
 import {
@@ -433,6 +434,7 @@ export type RunningAgent = {
   fence?: MissionFenceOutcome | null;
   /** Where this process may write without a card, and for which projects (`cross-project-writes.ts`). */
   writeScope?: WriteScope | null;
+  uploadScope?: MissionUploadScope | null;
   /** Fence refusals already recorded for this process, by path (`noteFenceRefusalIn`). */
   fenceRefusals?: Map<string, FenceRefusal>;
   /** A refusal naming no path was already said for this process (`noteFenceSuspicionIn`). */
@@ -2193,6 +2195,7 @@ type MissionLaunch = {
   procEnv: NodeJS.ProcessEnv;
   missionToken: string;
   fence: MissionFenceOutcome | null;
+  uploadScope: MissionUploadScope | null;
 };
 
 /** The mission's attachments folder, made if missing; `null` when the home refuses it, the fence then leaving it closed. */
@@ -2544,6 +2547,12 @@ async function spawnMissionProcess(
   }
   // Issued once: a second call would revoke the row the first one handed out.
   const missionToken = seal ? seal.token() : procEnv.TIMON_API_TOKEN ?? '';
+  const uploadScope = spawnOpts.readOnlyTools ? null : missionUploadScope({
+    cwd: cfg.cwd,
+    extraDirs: (spawnOpts.extraDirs ?? []).map((dir) => dir.path),
+    tmpDir,
+    fence: launch.fence?.state === 'fenced' ? launch.fence.policy : undefined,
+  });
   // Nothing awaited since: a pinned program (a third party's, or one whose identity was checked) is
   // still the file checked for this launch.
   assertSpawnPinned(spec);
@@ -2587,7 +2596,7 @@ async function spawnMissionProcess(
       proc.once('error', reject);
     });
   }
-  return { spec, proc, procEnv, missionToken, fence: launch.fence };
+  return { spec, proc, procEnv, missionToken, fence: launch.fence, uploadScope };
 }
 
 /**
@@ -2873,6 +2882,7 @@ async function spawnTurn(args: {
     cost: newCostTally(),
     permissionMode: cfg.permission_mode,
     fence: launched?.fence ?? null,
+    uploadScope: launched?.uploadScope ?? null,
     writeScope: {
       cwd: cfg.cwd ?? null,
       projects: scopeProjects(missionRow?.task_id ?? null, cfg.project, agentCwd, cfg.cwd ?? null),
@@ -5066,6 +5076,10 @@ export function missionWriteScope(missionId: string): WriteScope | null {
 
 export function isRunning(missionId: string): boolean {
   return running.has(missionId);
+}
+
+export function liveMissionUploadScope(missionId: string): MissionUploadScope | null {
+  return running.get(missionId)?.uploadScope ?? null;
 }
 
 /** How the backend serving a live mission arbitrates tool uses; null when no
