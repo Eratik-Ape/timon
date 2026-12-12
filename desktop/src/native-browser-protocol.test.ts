@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  authorizedBearer, browserUrlOf, BrowserPresentationTickets, profileIdOf, trustedBrowserSender, viewportOf,
+  authorizedBearer, browserUrlOf, BrowserPresentationTickets, laneIdOf, profileIdOf, trustedBrowserSender, viewportOf,
   browserFileName, browserFileChunk, BROWSER_FILE_CHUNK_BYTES,
 } from './native-browser-protocol.js';
 
@@ -9,6 +9,14 @@ test('profile IDs cannot escape or alias another persistent profile directory', 
   for (const valid of ['project-a', '__timon_general__', 'agent_0192']) assert.equal(profileIdOf(valid), valid);
   for (const invalid of ['Project-a', '../personal', '..', '.', '/tmp/profile', 'project/a', 'a\\b', '', {}, 'a'.repeat(129)]) {
     assert.throws(() => profileIdOf(invalid), /Invalid browser profile/);
+  }
+});
+
+test('omitting the lane selects main; explicit lane IDs cannot alias a different queue', () => {
+  assert.equal(laneIdOf(undefined), 'main');
+  assert.equal(laneIdOf('m-0192'), 'm-0192');
+  for (const invalid of ['', null, 'Main', 'a:main', '../main', 'a'.repeat(129)]) {
+    assert.throws(() => laneIdOf(invalid), /Invalid browser lane ID/);
   }
 });
 

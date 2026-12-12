@@ -106,9 +106,10 @@ function fixture(options: Record<string, unknown> = {}) {
     a: { id: 'tab-a', view: { webContents: contentsAt('https://shop.test/cart?session=abc123&lang=fr') }, crashWaiters: new Set(), crash: null, crashes: [] },
     b: { id: 'tab-b', view: { webContents: contentsAt('https://shop.test/b') }, crashWaiters: new Set(), crash: null, crashes: [] },
   };
-  const profile = { id: 'profile-a', dialogs: new Map(), tabs: new Map(Object.values(tabs).map((tab) => [tab.id, tab])),
+  const main = { id: 'main', dialogs: new Map(), tabs: new Map(Object.values(tabs).map((tab) => [tab.id, tab])),
     activeTabId: 'tab-a', viewport: { width: 640, height: 480, mobile: false }, fileChooser: null, permissions: new Map(),
-    downloads: new Map(), contextMenu: null, audioMuted: true, stopping: false, recording: null, recordingTimer: null,
+    contextMenu: null, audioMuted: true, stopping: false };
+  const profile = { id: 'profile-a', main, lanes: new Map(), downloads: new Map(), stopping: false, recording: null, recordingTimer: null,
     annotation: null, annotationTimer: null, annotationPicks: [], annotationCapturing: 0, annotationWork: Promise.resolve(),
     annotationWaiters: new Map(), bubble: null, overlay: null, bubbleAnchors: new Map(), pwaPins: new Map(), pwaFollowed: [] };
   engine.profiles.set(profile.id, profile);
@@ -213,7 +214,7 @@ test('while the user annotates, the agent cannot move the page; the user can, an
 test('a command queued before annotate mode started is refused when it runs', { timeout: 2000 }, async () => {
   const { engine, profile, command, methods, close } = fixture();
   let release!: () => void;
-  engine.queues.set(profile.id, new Promise<void>((resolve) => { release = resolve; }));
+  engine.queues.set(`${profile.id}:main`, { tail: new Promise<void>((resolve) => { release = resolve; }) });
   try {
     const queued = command('input', { event: { type: 'click', x: 1, y: 1 } });
     (profile as { annotation: unknown }).annotation = new annotator.AnnotationSession('tab-a');
@@ -565,7 +566,7 @@ test('closing the annotated tab fails the waiting PWA point with the reason', { 
     await new Promise((resolve) => setImmediate(resolve));
     // As the tab's `destroyed` handler does when the page or the user closes it: a `closeTab`
     // command would queue behind the point.
-    profile.tabs.delete('tab-a');
+    profile.main.tabs.delete('tab-a');
     engine.stopAnnotation(profile, 'tab-closed');
     await assert.rejects(pending, (error: unknown) => error instanceof protocol.BrowserCommandError
       && error.statusCode === 409 && /annotated tab was closed/.test(error.message));

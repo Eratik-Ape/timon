@@ -40,7 +40,7 @@ const page = (title) => '<!doctype html><title>' + title + '</title><style>body{
   const command = (action, params = {}) => engine.command({ profileId: 'rec', action, ...params });
   const human = { commandActor: 'human' };
   const profile = () => engine.profiles.get('rec');
-  const tabAt = (url) => [...profile().tabs.values()].find(tab => tab.view.webContents.getURL() === url);
+  const tabAt = (url) => [...profile().main.tabs.values()].find(tab => tab.view.webContents.getURL() === url);
   const waitFor = async (what, predicate) => {
     for (let i = 0; i < 200; i++) { const found = await predicate(); if (found) return found; await delay(25); }
     throw new Error('Timed out waiting for ' + what);
