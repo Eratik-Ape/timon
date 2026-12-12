@@ -52,9 +52,10 @@ function fixture() {
     a: { id: 'tab-a', view: { webContents: contentsAt('https://app.test/login?code=4/0secret&lang=fr') }, crashWaiters: new Set(), crash: null, crashes: [] },
     b: { id: 'tab-b', view: { webContents: contentsAt('https://app.test/b') }, crashWaiters: new Set(), crash: null, crashes: [] },
   };
-  const profile = { id: 'profile-a', dialogs: new Map(), tabs: new Map(Object.values(tabs).map((tab) => [tab.id, tab])),
+  const main = { id: 'main', dialogs: new Map(), tabs: new Map(Object.values(tabs).map((tab) => [tab.id, tab])),
     activeTabId: 'tab-a', viewport: { width: 640, height: 480, mobile: false }, fileChooser: null, permissions: new Map(),
-    downloads: new Map(), contextMenu: null, audioMuted: true, stopping: false, recording: null, recordingTimer: null,
+    contextMenu: null, audioMuted: true, stopping: false };
+  const profile = { id: 'profile-a', main, lanes: new Map(), downloads: new Map(), stopping: false, recording: null, recordingTimer: null,
     annotation: null, annotationTimer: null, annotationPicks: [], annotationCapturing: 0, annotationWork: Promise.resolve(), annotationWaiters: new Map() };
   engine.profiles.set(profile.id, profile);
   const cdpCalls: string[] = [];

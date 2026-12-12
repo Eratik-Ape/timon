@@ -40,13 +40,14 @@ function fixture() {
     capturePage: () => new Promise(() => {}),
   });
   const tab = { id: 'tab', view: { webContents: contents }, uiWaiters: new Set(), crashWaiters: new Set(), crash: null, crashes: [] as number[] };
-  const profile = { id: 'profile-a', stopping: false, dialogs: new Map(), tabs: new Map([['tab', tab]]), activeTabId: 'tab',
-    viewport: { width: 640, height: 480, mobile: false }, permissions: new Map(), annotation: null };
+  const lane = { id: 'main', stopping: false, dialogs: new Map(), tabs: new Map([['tab', tab]]), activeTabId: 'tab',
+    viewport: { width: 640, height: 480, mobile: false }, permissions: new Map() };
+  const profile = { id: 'profile-a', main: lane, lanes: new Map(), annotation: null };
   engine.profiles.set(profile.id, profile);
-  engine.watchRenderer(profile, tab);
+  engine.watchRenderer(lane, tab);
   const gone = (reason = 'killed') => contents.emit('render-process-gone', {}, { reason, exitCode: 9 });
   const close = async () => { engine.queues.clear(); engine.profiles.clear(); await engine.close(); };
-  return { engine, profile, tab, contents, warnings, gone, close };
+  return { engine, profile, lane, tab, contents, warnings, gone, close };
 }
 
 const crashed = (pattern: RegExp) => (error: unknown) =>
@@ -84,7 +85,7 @@ test('a screenshot waiting on a dead renderer fails at once', { timeout: 2000 },
     await assert.rejects(shot, crashed(/crashed and is reloading/));
     await assert.rejects(engine.command({ profileId: profile.id, action: 'screenshot' }), crashed(/reloading/));
     contents.emit('dom-ready');
-    assert.equal(profile.tabs.get('tab')!.crash, null);
+    assert.equal(profile.main.tabs.get('tab')!.crash, null);
   } finally { await close(); }
 });
 
@@ -111,9 +112,9 @@ test('a page that keeps crashing is reloaded three times a minute, then left for
 });
 
 test('a renderer that ends with its profile is neither reported nor reloaded', { timeout: 2000 }, async () => {
-  const { profile, tab, contents, warnings, gone, close } = fixture();
+  const { lane, tab, contents, warnings, gone, close } = fixture();
   try {
-    profile.stopping = true;
+    lane.stopping = true;
     gone('clean-exit');
     assert.equal(contents.reloads, 0);
     assert.equal(tab.crash, null);

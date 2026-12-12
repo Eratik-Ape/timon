@@ -40,20 +40,22 @@ function fixture() {
   const contents: Record<string, unknown> = { getURL: () => 'https://example.com/', getTitle: () => 'Fixture',
     isDestroyed: () => false, navigationHistory: { canGoBack: () => false, canGoForward: () => false } };
   const tab = { id: 'tab', view: { webContents: contents }, crashWaiters: new Set(), crash: null, crashes: [] };
-  const profile = { id: 'profile-a', dialogs: new Map(), tabs: new Map([['tab', tab]]), activeTabId: 'tab',
+  const lane = { id: 'main', dialogs: new Map(), tabs: new Map([['tab', tab]]), activeTabId: 'tab',
     viewport: { width: 640, height: 480, mobile: false }, fileChooser: null, permissions: new Map(),
-    downloads: new Map(), contextMenu: null, audioMuted: true, annotation: null, annotationPicks: [], annotationCapturing: 0 };
+    contextMenu: null, audioMuted: true };
+  const profile = { id: 'profile-a', main: lane, lanes: new Map(), downloads: new Map(),
+    annotation: null, annotationPicks: [], annotationCapturing: 0 };
   engine.profiles.set(profile.id, profile);
   const command = (action: string, body: Record<string, unknown> = {}) => engine.command({ profileId: profile.id, action, ...body });
   const close = async () => { engine.queues.clear(); engine.profiles.clear(); await engine.close(); };
-  return { engine, profile, contents, command, close };
+  return { engine, profile, lane, contents, command, close };
 }
 
 test('pending dialogs reject new renderer work immediately but allow status and the dialog response', { timeout: 1000 }, async () => {
-  const { engine, profile, command, close } = fixture();
+  const { engine, profile, lane, command, close } = fixture();
   let answered = false;
-  profile.dialogs.set('dialog', { id: 'dialog', tabId: 'tab', type: 'prompt', respond: () => { answered = true; } });
-  engine.queues.set(profile.id, new Promise(() => {}));
+  lane.dialogs.set('dialog', { id: 'dialog', tabId: 'tab', type: 'prompt', respond: () => { answered = true; } });
+  engine.queues.set(`${profile.id}:main`, { tail: new Promise(() => {}) });
   try {
     for (const action of ['resize', 'screenshot', 'evaluate', 'input', 'clipboardRead', 'captureCredential']) {
       await assert.rejects(command(action), (error: unknown) => error instanceof protocol.BrowserCommandError && error.statusCode === 409);
@@ -62,26 +64,26 @@ test('pending dialogs reject new renderer work immediately but allow status and 
     assert.equal((await command('status')).dialog.id, 'dialog');
     await command('dialogRespond', { dialogId: 'dialog', accept: false });
     assert.equal(answered, true);
-    assert.equal(profile.dialogs.size, 0);
+    assert.equal(lane.dialogs.size, 0);
   } finally { await close(); }
 });
 
 test('a dialog appearing while resize is queued prevents viewport mutation and CDP calls', { timeout: 1000 }, async () => {
-  const { engine, profile, command, close } = fixture();
+  const { engine, profile, lane, command, close } = fixture();
   let release!: () => void;
-  engine.queues.set(profile.id, new Promise<void>((resolve) => { release = resolve; }));
+  engine.queues.set(`${profile.id}:main`, { tail: new Promise<void>((resolve) => { release = resolve; }) });
   engine.cdp = () => assert.fail('A blocked renderer must not receive another CDP command');
   const pending = command('resize', { width: 390, height: 844, mobile: true });
-  profile.dialogs.set('dialog', { id: 'dialog' });
+  lane.dialogs.set('dialog', { id: 'dialog' });
   try {
     release();
     await assert.rejects(pending, /pending browser dialog/);
-    assert.deepEqual(profile.viewport, { width: 640, height: 480, mobile: false });
+    assert.deepEqual(lane.viewport, { width: 640, height: 480, mobile: false });
   } finally { await close(); }
 });
 
 test('a dialog does not cancel an already started screenshot or invalidate an existing media source', { timeout: 1000 }, async () => {
-  const { engine, profile, command, contents, close } = fixture();
+  const { engine, profile, lane, command, contents, close } = fixture();
   let complete!: (image: FakeImage) => void;
   let started!: () => void;
   const wasStarted = new Promise<void>((resolve) => { started = resolve; });
@@ -90,7 +92,7 @@ test('a dialog does not cancel an already started screenshot or invalidate an ex
   const screenshot = command('screenshot');
   try {
     await wasStarted;
-    profile.dialogs.set('dialog', { id: 'dialog' });
+    lane.dialogs.set('dialog', { id: 'dialog' });
     complete(fakeImage(640, 480, 'completed-frame'));
     assert.equal((await screenshot).data, Buffer.from('completed-frame').toString('base64'));
     assert.equal(source.webContents, contents);
@@ -138,7 +140,7 @@ test('a frame missing for a moment after a resize is captured once it is there',
 });
 
 test('a right click returns once the page\'s context menu is known, which Electron 45 reports after the release', { timeout: 3000 }, async () => {
-  const { engine, profile, contents, command, close } = fixture();
+  const { engine, lane, contents, command, close } = fixture();
   const page = new EventEmitter();
   Object.assign(contents, { once: page.once.bind(page), removeListener: page.removeListener.bind(page) });
   const sent: string[] = [];
@@ -146,21 +148,21 @@ test('a right click returns once the page\'s context menu is known, which Electr
     sent.push(`${params.type}:${params.button}`);
     // What the engine's own listener does, later than the CDP answer, as Electron 45 does it.
     if (params.type === 'mouseReleased' && params.button === 'right') {
-      setTimeout(() => { profile.contextMenu = { id: 'menu', tabId: 'tab', x: 5, y: 5 }; page.emit('context-menu'); }, 30);
+      setTimeout(() => { lane.contextMenu = { id: 'menu', tabId: 'tab', x: 5, y: 5 }; page.emit('context-menu'); }, 30);
     }
     return {};
   };
   try {
     await command('input', { event: { type: 'click', x: 5, y: 5, button: 'right' } });
-    assert.deepEqual(profile.contextMenu, { id: 'menu', tabId: 'tab', x: 5, y: 5 });
+    assert.deepEqual(lane.contextMenu, { id: 'menu', tabId: 'tab', x: 5, y: 5 });
     assert.equal(page.listenerCount('context-menu'), 0, 'the wait leaves no listener behind');
     // A page that cancels its menu emits nothing: the click still returns, after the bounded wait.
-    profile.contextMenu = null;
+    lane.contextMenu = null;
     engine.cdp = async () => ({});
     const started = Date.now();
     await command('input', { event: { type: 'click', x: 5, y: 5, button: 'right' } });
     assert.ok(Date.now() - started < 2000);
-    assert.equal(profile.contextMenu, null);
+    assert.equal(lane.contextMenu, null);
     assert.equal(page.listenerCount('context-menu'), 0);
     // A left click never waits for a menu.
     const left = Date.now();

@@ -15,6 +15,7 @@ export const BROWSER_ANNOTATE_TOGGLE_CHANNEL = 'timon:annotate-toggle';
 export const BROWSER_ANNOTATE_EVENT_CHANNEL = 'timon:annotate-event';
 export const BROWSER_ANNOTATE_PICK_AT_CHANNEL = 'timon:annotate-pick-at';
 export const DEFAULT_VIEWPORT = { width: 1366, height: 768, mobile: false };
+export const MAIN_BROWSER_LANE = 'main';
 export const BROWSER_FILE_CHUNK_BYTES = 128 * 1024;
 export const BROWSER_MAX_FILE_BYTES = 100 * 1024 * 1024;
 
@@ -52,6 +53,14 @@ export function profileIdOf(value: unknown): string {
   // macOS/Windows profile directories may be case insensitive: two IDs must never alias.
   if (typeof value !== 'string' || !/^[a-z0-9_-]{1,128}$/.test(value)) {
     throw new BrowserCommandError('Invalid browser profile ID.');
+  }
+  return value;
+}
+
+export function laneIdOf(value: unknown): string {
+  if (value === undefined) return MAIN_BROWSER_LANE;
+  if (typeof value !== 'string' || !/^[a-z0-9_-]{1,128}$/.test(value)) {
+    throw new BrowserCommandError('Invalid browser lane ID.');
   }
   return value;
 }
