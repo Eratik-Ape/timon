@@ -99,3 +99,29 @@ test("the desktop's coded refusal of a Chrome sign-in with no screen reaches the
     return true;
   });
 });
+
+test('a desktop too slow to answer is a busy page the agent may retry, never a closed desktop', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'timon-native-provider-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, 'browser-native'));
+  // Reads the request, then never answers: the page behind it is busy.
+  const silent = createServer(async (req) => { for await (const _chunk of req) { /* drain */ } });
+  silent.listen(0, '127.0.0.1'); await once(silent, 'listening');
+  t.after(() => { silent.closeAllConnections(); silent.close(); });
+  const file = join(home, 'browser-native/provider.json');
+  const provider = { version: 1, origin: `http://127.0.0.1:${(silent.address() as AddressInfo).port}`, token: 'provider-only-secret'.repeat(3), pid: process.pid };
+  writeFileSync(file, JSON.stringify(provider));
+  await assert.rejects(callNativeBrowser('chosen', { action: 'input' }, { home, timeoutMs: 150 }), (err: NativeBrowserError) => {
+    assert.equal(err.status, 504);
+    assert.equal(err.body.code, 'browser_command_timeout');
+    assert.match(err.body.error, /retry once/);
+    assert.doesNotMatch(err.body.error, /Open Timon desktop|Reopen Timon|provider-only-secret/);
+    return true;
+  });
+  // A port nobody listens on is still a desktop that is gone.
+  writeFileSync(file, JSON.stringify({ ...provider, origin: 'http://127.0.0.1:1' }));
+  await assert.rejects(callNativeBrowser('chosen', { action: 'input' }, { home, timeoutMs: 150 }), (err: NativeBrowserError) => {
+    assert.equal(err.body.code, 'browser_desktop_unavailable');
+    return true;
+  });
+});

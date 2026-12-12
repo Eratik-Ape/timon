@@ -4,7 +4,7 @@ import '../../../tests/helpers/paid-license.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { dbApi } from '../../db.js';
@@ -33,6 +33,7 @@ dbApi.createMission(mission, 'native-agent', 'test', undefined, alice.id);
 dbApi.setMissionBrowserProfile(mission, profile.id);
 const missionToken = issueMissionApiToken(mission);
 const calls: { id: string; command: Record<string, unknown> }[] = [];
+let holdNavigation: (() => Promise<void>) | undefined;
 let pageOrigin = 'https://login.example';
 let fillRefuses = false;
 let chrome: ChromeDetection = { found: true, binary: { path: '/usr/bin/google-chrome', flavour: 'chrome', name: 'Google Chrome' } };
@@ -44,6 +45,7 @@ registerNativeBrowserRoutes(app, {
   detectChrome: () => chrome,
   call: async (id, command) => {
     calls.push({ id, command });
+    if (command.action === 'navigate' && command.url === 'https://slow.example.test/') await holdNavigation?.();
     if (command.action === 'screenshot') return { data: 'aW1hZ2U=', mimeType: 'image/jpeg', width: 1366, height: 768 };
     if (command.action === 'fillCredential' && fillRefuses) throw new Error(`page said no to ${String(command.password)}`);
     if (command.action === 'fillCredential') return { filled: true, password: command.password };
@@ -56,11 +58,12 @@ const server = app.listen(0, '127.0.0.1');
 await once(server, 'listening');
 test.after(() => server.close());
 const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/native-browser`;
-async function call(path: string, body?: object, auth: 'user' | 'mission' | 'daemon' | 'anonymous' = 'user') {
+async function call(path: string, body?: object, auth: 'user' | 'mission' | 'daemon' | 'anonymous' | { token: string } = 'user') {
   const headers: Record<string, string> = {};
   if (auth === 'user') headers.cookie = `${SESSION_COOKIE}=${cookie}`;
   if (auth === 'mission') headers.authorization = `Bearer ${missionToken}`;
   if (auth === 'daemon') headers.authorization = 'Bearer native-test-daemon';
+  if (typeof auth === 'object') headers.authorization = `Bearer ${auth.token}`;
   if (body) headers['content-type'] = 'application/json';
   const res = await fetch(`${origin}/${path}`, { method: body ? 'POST' : 'GET', headers, body: body ? JSON.stringify(body) : undefined });
   return { status: res.status, json: await res.json() as any, cache: res.headers.get('cache-control') };
@@ -126,6 +129,37 @@ test('mission token cannot select another profile, issue a view ticket, create p
   assert.equal(calls.at(-1)?.command.profileId, undefined);
   const list = await call('profiles', undefined, 'mission');
   assert.deepEqual(list.json.profiles.map((p: { id: string }) => p.id), [profile.id]);
+});
+
+test('a pending mission navigation leaves a second profile free and accessible only to its own mission', { timeout: 5000 }, async (t) => {
+  const secondProfile = createBrowserProfile({ name: 'Parallel browser', owner_user_id: alice.id });
+  const secondMission = randomUUID();
+  dbApi.createMission(secondMission, 'native-parallel-agent', 'test', undefined, alice.id);
+  dbApi.setMissionBrowserProfile(secondMission, secondProfile.id);
+  const secondAuth = { token: issueMissionApiToken(secondMission) };
+  const gate = new EventEmitter();
+  const entered = once(gate, 'entered');
+  const released = once(gate, 'released');
+  holdNavigation = async () => { gate.emit('entered'); await released; };
+  t.after(() => { holdNavigation = undefined; gate.emit('released'); });
+
+  const pending = call('mission/command', { action: 'navigate', url: 'https://slow.example.test/' }, 'mission');
+  void pending.catch(() => {});
+  await entered;
+  const command = { action: 'navigate', url: 'https://fast.example.test/', profileId: profile.id };
+  const result = await call('mission/command', command, secondAuth);
+  assert.equal(result.status, 200);
+  assert.equal(result.json.result.profileId, secondProfile.id);
+  assert.equal(calls.at(-1)?.id, secondProfile.id);
+
+  const before = calls.length;
+  assert.equal((await call('mission/command', command, 'anonymous')).status, 401);
+  assert.equal((await call('mission/command', command, 'daemon')).status, 403);
+  assert.equal((await call(`${profile.id}/command`, { action: 'screenshot' }, secondAuth)).status, 404);
+  assert.equal(calls.length, before, 'refused callers never reach the provider');
+
+  gate.emit('released');
+  assert.equal((await pending).json.result.profileId, profile.id);
 });
 
 test('the agent never holds the lease: the user and the agent drive the browser together, only a second human client needs a takeover', async () => {

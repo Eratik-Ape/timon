@@ -495,6 +495,7 @@
     "worktree_failed": "The worktree operation failed: {detail}",
     "browser_refused": "The browser refused this: {detail}",
     "browser_command_failed": "The browser command failed: {detail}",
+    "browser_command_timeout": "The browser command took too long: the page may be busy. Try again in a moment.",
     "computer_unavailable": "Computer use is not ready: the Timon desktop app must be running and the permissions given.",
     "computer_stopped": "Computer control was stopped by the user. They must resume it first.",
     "computer_command_failed": "The computer command failed: {detail}",
