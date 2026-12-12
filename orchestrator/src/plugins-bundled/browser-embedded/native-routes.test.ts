@@ -40,7 +40,10 @@ let chrome: ChromeDetection = { found: true, binary: { path: '/usr/bin/google-ch
 const app = express();
 app.use(createDaemonAuthMiddleware({ required: true, token: 'native-test-daemon' }));
 app.use(express.json());
+// Pinned to `shared`: these tests are the proof that the mode keeps the behaviour from before lanes
+// (`native-routes-lanes.test.ts` covers `per-mission`).
 registerNativeBrowserRoutes(app, {
+  laneMode: () => 'shared',
   capabilities: async () => ({ available: true }),
   detectChrome: () => chrome,
   call: async (id, command) => {

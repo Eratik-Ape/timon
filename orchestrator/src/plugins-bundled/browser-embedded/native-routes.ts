@@ -19,6 +19,8 @@ import { noteCollectedBrowserRecording, saveBrowserRecording, stopBrowserRecordi
 import { annotationStateOf, picksOf, saveBrowserAnnotations, type BrowserAnnotationOrigin } from '../../browser-annotations.js';
 import { apiError, type ApiErrorBody } from '../../api-error.js';
 import { browserUnavailableRefusal } from '../../built-in-browser.js';
+import { browserLaneMode, MAIN_BROWSER_LANE, missionLaneId, missionLanes, type BrowserLaneMode } from '../../native-browser-lanes.js';
+import { bus, type BusEvent } from '../../bus.js';
 
 // `annotateHighlight` shows a stored selector again: a rectangle comes back, never the page's words.
 // `annotateUnpin` drops the desktop bubble's pins of annotations sent or deleted elsewhere (TODO #481).
@@ -115,6 +117,20 @@ function agentProfile(req: Request, agentQuery: string | undefined): BrowserProf
   return resolveBrowserProfile({ ownerUserId: viewerFromRequest(req)?.id ?? null, agentName, project });
 }
 
+export type NativeBrowserRoutes = {
+  /** Closes the browser lane a finished mission opened, if any. Never rejects. */
+  endMission(missionId: string): Promise<void>;
+};
+
+/** A finished mission's tabs go with it: its lane is closed on `mission_complete`. */
+export function watchMissionBrowserLanes(routes: NativeBrowserRoutes): () => void {
+  const onEvent = (ev: BusEvent): void => {
+    if (ev.kind === 'mission_complete') void routes.endMission(ev.missionId);
+  };
+  bus.on('event', onEvent);
+  return () => { bus.off('event', onEvent); };
+}
+
 /** Dependencies are injected in HTTP tests; production never accepts a caller-selected endpoint. */
 export function registerNativeBrowserRoutes(app: Router, deps: {
   call?: typeof callNativeBrowser;
@@ -122,8 +138,11 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
   detectChrome?: () => ChromeDetection;
   /** Why no provider answers, coded: the server's browser host, or the desktop app (`built-in-browser.ts`). */
   unavailable?: () => Promise<ApiErrorBody>;
-} = {}): void {
+  /** The TIMON_BROWSER_LANES setting by default. */
+  laneMode?: () => BrowserLaneMode;
+} = {}): NativeBrowserRoutes {
   const call = deps.call ?? callNativeBrowser;
+  const laneMode = deps.laneMode ?? browserLaneMode;
   const unavailable = deps.unavailable ?? (() => browserUnavailableRefusal());
   // The provider layer only knows that nobody answered; this one says who should have, and how to repair it.
   const explained = async (body: ApiErrorBody): Promise<ApiErrorBody> => (body.code === 'browser_desktop_unavailable' ? unavailable() : body);
@@ -136,11 +155,44 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
     return profile;
   };
   registerBrowserCredentialRoutes(app, { profileForRequest });
+  // Keyed by `profile:lane`: a slow page in one mission's lane does not hold up another's.
   const queues = new Map<string, Promise<unknown>>();
-  const serial = async <T>(profile: string, work: () => Promise<T>): Promise<T> => {
-    const pending = (queues.get(profile) ?? Promise.resolve()).catch(() => {}).then(work);
-    queues.set(profile, pending);
-    try { return await pending; } finally { if (queues.get(profile) === pending) queues.delete(profile); }
+  const serial = async <T>(key: string, work: () => Promise<T>): Promise<T> => {
+    const pending = (queues.get(key) ?? Promise.resolve()).catch(() => {}).then(work);
+    queues.set(key, pending);
+    try { return await pending; } finally { if (queues.get(key) === pending) queues.delete(key); }
+  };
+  const lanes = missionLanes();
+  const opening = new Map<string, Promise<unknown>>();
+  /** The lane of the mission behind the token; null for a person, or for every mission in `shared` mode. */
+  const laneOf = (req: Request): string | null => (req.auth?.kind === 'api-token' && req.auth.missionId && laneMode() === 'per-mission'
+    ? missionLaneId(req.auth.missionId) : null);
+  /**
+   * Opens the mission's lane, starting the profile first (a no-op when it runs). Sent again
+   * on every `start`: the desktop answers an open lane with its status, and reopens one it
+   * reclaimed after inactivity or lost when the profile stopped.
+   */
+  const openLane = (profile: BrowserProfile, missionId: string, laneId: string): Promise<unknown> => {
+    const pending = opening.get(missionId);
+    if (pending) return pending;
+    const work = (async () => {
+      await call(profile.id, { action: 'start', commandActor: 'agent' });
+      const result = await call(profile.id, { action: 'laneOpen', laneId, commandActor: 'agent' });
+      lanes.remember(missionId, { profileId: profile.id, laneId });
+      return result;
+    })();
+    opening.set(missionId, work);
+    void work.finally(() => { if (opening.get(missionId) === work) opening.delete(missionId); }).catch(() => {});
+    return work;
+  };
+  const endMission = async (missionId: string): Promise<void> => {
+    await opening.get(missionId)?.catch(() => {});
+    const lane = lanes.forget(missionId);
+    if (!lane) return;
+    // Not queued: the desktop closes a lane at once and refuses the commands still waiting in it.
+    await call(lane.profileId, { action: 'laneClose', laneId: lane.laneId, commandActor: 'agent' }).catch((error: unknown) => {
+      console.warn(`[browser] the browser lane of mission ${missionId.slice(0, 8)} was not closed: ${browserErrorBody(error).error}`);
+    });
   };
   const actorOf = (req: Request): BrowserActor => {
     if (req.auth?.missionId) return { id: `mission:${req.auth.missionId}`, kind: 'agent' };
@@ -180,6 +232,30 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
       if (!detection.found) throw new NativeBrowserError(chromeMissingError(detection.reason), 409);
       command.executable = detection.binary.path;
     }
+    // The lane is the daemon's, from the token, like the profile: a caller's value is never read.
+    delete command.laneId;
+    const lane = laneOf(req);
+    const queue = `${profile.id}:${lane ?? MAIN_BROWSER_LANE}`;
+    if (lane) {
+      const missionId = req.auth!.missionId!;
+      // `start` and `stop` act on the profile's main lane: for a mission, they open and close its own.
+      if (action === 'start') {
+        const opened = await openLane(profile, missionId, lane);
+        return { ...(opened as Record<string, unknown>), control: controls.status(profile.id, actor) };
+      }
+      if (action === 'stop') {
+        lanes.forget(missionId);
+        const closed = await call(profile.id, { action: 'laneClose', laneId: lane, commandActor: 'agent' });
+        return { ...(closed as Record<string, unknown>), control: controls.status(profile.id, actor) };
+      }
+      // The recording belongs to the profile, on the main lane; everything else to the mission's.
+      if (action !== 'recordStatus') {
+        if (lanes.get(missionId)?.profileId !== profile.id) await openLane(profile, missionId, lane);
+        command.laneId = lane;
+      }
+    }
+    // The credential helpers send their own commands (the page check, the fill): into the same lane.
+    const laneCall: typeof call = (id, sent, options) => call(id, command.laneId ? { ...sent, laneId: command.laneId } : sent, options);
     if (mediaCommands.has(action)) {
       return call(profile.id, { ...command, mediaActor: actor!.id });
     }
@@ -201,7 +277,7 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
       if (action === 'status' || action === 'start') return { ...(result as Record<string, unknown>), control: controls.status(profile.id, actor) };
       return result;
     }
-    return serial(profile.id, async () => {
+    return serial(queue, async () => {
       if (action === 'releaseControl') {
         controls.release(profile.id, actor!);
         await call(profile.id, { action: 'revokePresentation' });
@@ -217,10 +293,10 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
       if (action === 'fillCredential' && isRequestedCredentialId(req.body?.credentialId)) {
         // Bound to the mission behind the token: a person's session has no such value.
         if (req.auth?.kind !== 'api-token') throw new NativeBrowserError(apiError('browser_credential_not_found', 'Browser credential not found.'), 404);
-        return fillRequestedCredential(profile, req.auth.missionId, req.body?.credentialId, call);
+        return fillRequestedCredential(profile, req.auth.missionId, req.body?.credentialId, laneCall);
       }
-      if (action === 'fillCredential') return fillBrowserCredential(profile, req.body?.credentialId, call, commandActorOf(req));
-      if (action === 'saveCredentialFromPage') return saveBrowserCredentialFromPage(profile, req.body?.label, call, commandActorOf(req));
+      if (action === 'fillCredential') return fillBrowserCredential(profile, req.body?.credentialId, laneCall, commandActorOf(req));
+      if (action === 'saveCredentialFromPage') return saveBrowserCredentialFromPage(profile, req.body?.label, laneCall, commandActorOf(req));
       // What was recorded leaves the desktop for the sealed store only, never in a response.
       if (action === 'recordStop') return stopBrowserRecording(profile, () => call(profile.id, command), recordingOriginOf(req));
       // What was pointed at leaves the desktop for the sealed store only, like a recording.
@@ -332,4 +408,5 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
     const profile = profileForRequest(req, profileId);
     return { result: await runCommand(req, profile) };
   }));
+  return { endMission };
 }

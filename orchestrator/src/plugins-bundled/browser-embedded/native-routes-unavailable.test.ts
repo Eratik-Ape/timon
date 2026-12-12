@@ -39,7 +39,9 @@ let explained = 0;
 const app = express();
 app.use(createDaemonAuthMiddleware({ required: true, token: 'unavailable-test-daemon' }));
 app.use(express.json());
+// `shared`: each command reaches the fake as sent, without the lane opening a mission's first command adds.
 registerNativeBrowserRoutes(app, {
+  laneMode: () => 'shared',
   capabilities: async () => ({ available: false, reason: desktopDown.error, refusal: desktopDown, chrome: { available: true, name: 'Chrome' } }),
   detectChrome: () => ({ found: false, reason: 'none' }),
   call: async (_profile, command) => {

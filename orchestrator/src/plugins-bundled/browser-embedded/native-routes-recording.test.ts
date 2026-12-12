@@ -75,7 +75,8 @@ const fakeDesktop = async (_id: string, command: Record<string, unknown>): Promi
 const app = express();
 app.use(createDaemonAuthMiddleware({ required: true, token: 'rec-test-daemon' }));
 app.use(express.json());
-registerNativeBrowserRoutes(app, { capabilities: async () => ({ available: true }), call: fakeDesktop });
+// `shared`: the agent drives the main lane, where the user's recording lives (in its own lane, the desktop never holds it off).
+registerNativeBrowserRoutes(app, { laneMode: () => 'shared', capabilities: async () => ({ available: true }), call: fakeDesktop });
 // The user's Stop goes through the recording plugin's route, on the same desktop.
 registerBrowserRecordingRoutes(app, { call: fakeDesktop });
 const server = app.listen(0, '127.0.0.1');
