@@ -17,6 +17,7 @@ process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 await import('../tests/helpers/paid-license.js');
 await import('../tests/helpers/claude-provider.js');
 const { requestPermission, listPending, resolvePermission, pendingPermissionSummary, pendingPermissionSummaries } = await import('./permissions.js');
+const { answerElicitation, listElicitations, routeHostRequest } = await import('./elicitations.js');
 const { db, dbApi } = await import('./db.js');
 const { createDaemonAuthMiddleware } = await import('./plugins-bundled/http/auth.js');
 const { registerRoutes: registerUserRoutes } = await import('./plugins-bundled/users/routes.js');
@@ -136,6 +137,38 @@ test('a form is a question, and a chat card never expires', async () => {
   });
   assert.equal(pendingPermissionSummary(chat)?.kind, 'question');
   await closeAll(chat, [form]);
+});
+
+test('an MCP elicitation is a waiting question until it is answered', async () => {
+  const { taskId, missionId } = runningTask();
+  const heard: unknown[] = [];
+  routeHostRequest({
+    missionId, agent: 'acme.coder', unattended: false,
+    payload: { kind: 'elicitation', requestId: 'r-1', serverName: 'github', message: 'Confirm the merge?', mode: 'form', requestedSchema: null },
+    answer: (_id, answer) => { heard.push(answer); },
+  });
+  const card = listElicitations(missionId)[0]!;
+
+  const summary = pendingPermissionSummary(missionId, card.createdAt + MIN);
+  assert.deepEqual(summary, {
+    kind: 'question', tool_name: 'elicitation', since: card.createdAt,
+    expires_at: card.expiresAt, remaining_ms: card.expiresAt - card.createdAt - MIN, count: 1,
+  });
+  assert.equal(pendingPermissionSummaries().get(missionId)?.kind, 'question');
+  const detail = (await getJson(`/api/tasks/${taskId}`)).task as Record<string, unknown>;
+  assert.equal((detail.pending_permission as { tool_name?: string }).tool_name, 'elicitation');
+  assert.ok(!JSON.stringify(detail).includes('Confirm the merge?'), 'the message stays on the card');
+
+  // Counted with the permission cards of the same mission, the oldest one names the line.
+  const permission = openCard(missionId, 'Bash', { command: 'ls' });
+  assert.equal(pendingPermissionSummary(missionId)?.count, 2);
+  assert.equal(pendingPermissionSummary(missionId)?.tool_name, 'elicitation');
+  await closeAll(missionId, [permission]);
+
+  assert.deepEqual(answerElicitation(card.id, { action: 'decline' }, { kind: 'system', id: null }), { ok: true });
+  assert.deepEqual(heard, [{ action: 'decline' }]);
+  assert.equal(pendingPermissionSummary(missionId), null, 'gone once answered');
+  assert.equal(((await getJson(`/api/tasks/${taskId}`)).task as Record<string, unknown>).pending_permission, null);
 });
 
 test('task get, the task list and the mission status carry the summary, not the command', async () => {

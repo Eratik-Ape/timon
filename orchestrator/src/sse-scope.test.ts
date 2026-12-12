@@ -466,21 +466,26 @@ test('a permission card is announced by name on the global stream, only to who s
   card(adaMission, 'permission_resolved');
   card(adaMission, 'permission_expired');
   card(adaMission, 'permission_timeout_adapted');
+  card(adaMission, 'elicitation_request');
+  card(adaMission, 'elicitation_resolved');
   card(adminMission, 'permission_request');
+  card(adminMission, 'elicitation_request');
   card(adaMission, 'assistant');
   try {
     const text = owner.chunks.slice(marks[0]).join('');
-    const named = [...text.matchAll(/event: (permission_\w+)\ndata: (.*)\n/g)]
+    const named = [...text.matchAll(/event: ((?:permission|elicitation)_\w+)\ndata: (.*)\n/g)]
       .map((m) => [m[1], JSON.parse(m[2]!) as { kind: string; missionId: string }] as const);
     assert.deepEqual(named, [
       ['permission_request', { kind: 'permission_request', missionId: adaMission }],
       ['permission_resolved', { kind: 'permission_resolved', missionId: adaMission }],
       ['permission_expired', { kind: 'permission_expired', missionId: adaMission }],
       ['permission_timeout_adapted', { kind: 'permission_timeout_adapted', missionId: adaMission }],
+      ['elicitation_request', { kind: 'elicitation_request', missionId: adaMission }],
+      ['elicitation_resolved', { kind: 'elicitation_resolved', missionId: adaMission }],
     ], 'one named frame per card event of her own mission, without the card payload');
     assert.doesNotMatch(text, new RegExp(adminMission), 'another account\'s card stays hidden');
     // The chat of one mission reads the `event` frame itself: no echo there.
-    assert.doesNotMatch(perMission.chunks.slice(marks[1]).join(''), /event: permission_/);
+    assert.doesNotMatch(perMission.chunks.slice(marks[1]).join(''), /event: (?:permission|elicitation)_/);
   } finally {
     owner.close(); perMission.close();
   }

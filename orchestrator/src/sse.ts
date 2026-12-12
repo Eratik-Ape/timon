@@ -141,6 +141,8 @@ export function turnDoneStamp(ev: object): number {
  */
 const PERMISSION_STATE_TYPES: ReadonlySet<string> = new Set([
   'permission_request', 'permission_resolved', 'permission_expired', 'permission_timeout_adapted',
+  // An MCP elicitation stops a mission on a person like a card does.
+  'elicitation_request', 'elicitation_resolved',
 ]);
 const permissionAliases = new WeakMap<object, object>();
 function permissionAlias(ev: { type: string; missionId: string }): object {
