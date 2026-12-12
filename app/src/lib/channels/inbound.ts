@@ -28,6 +28,12 @@ export function telegramHeaders(body: string, secret: string, now = Date.now()):
     'x-timon-signature': createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex') };
 }
 
+/** Sent for Telegram's automatic /start; it never opens a mission. */
+export const TELEGRAM_WELCOME = 'Hi! Send me a message and your Timon agent will answer here.';
+
+// Telegram sends /start (optionally /start@BotName, optionally with a deep-link argument) when a chat is opened.
+const TELEGRAM_START = /^\/start(?:@\w+)?(?:\s|$)/i;
+
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -54,7 +60,8 @@ export function normalizeInbound(name: string, cfg: ChannelConfig, raw: string, 
     if (!isAllowedChat(cfg, msg.chat.id as number)) throw new InboundError(403, 'chat not allowed');
     const text = typeof msg.text === 'string' ? msg.text : typeof msg.caption === 'string' ? msg.caption : '';
     if (!text.trim()) throw new InboundError(400, 'message text required');
-    return { channel: name, text, externalId: `telegram:${msg.chat.id}:${msg.message_id}`,
+    const command = TELEGRAM_START.test(text.trim()) ? 'start' as const : undefined;
+    return { channel: name, text, ...(command ? { command } : {}), externalId: `telegram:${msg.chat.id}:${msg.message_id}`,
       replyContext: { chat_id: msg.chat.id }, raw: msg };
   }
   // A sender cannot select where the server sends its callback credential.
