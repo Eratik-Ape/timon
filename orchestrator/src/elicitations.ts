@@ -28,6 +28,8 @@ import { randomUUID } from 'node:crypto';
 import { bus, type BusEvent } from './bus.js';
 import { dbApi } from './db.js';
 import { settingNum } from './settings.js';
+import { createNotification } from './notifications.js';
+import { daemonMessage } from './daemon-message.js';
 import { emitQuestionEvent, type ElicitationSnapshot, type QuestionActor } from './question-bus.js';
 import type { DecisionOrigin } from './permissions.js';
 import type { ElicitationHostRequest, HostRequestAnswer, HostRequestValue } from './backends/types.js';
@@ -349,9 +351,34 @@ export function openElicitation(input: OpenElicitationInput): OpenElicitationRes
   bus.publish({ kind: 'event', missionId, type: 'elicitation_request', timestamp: row.timestamp, payload: view, id: row.id });
   spanOpen(view, row.id, row.timestamp);
   emitQuestionEvent({ type: 'pending', question: snapshotOf(view) });
+  notifyOpened(view);
   pending.timer = setTimeout(() => { close(id, { action: 'cancel' }, 'timeout', { kind: 'system', id: null }); }, view.expiresAt - createdAt);
   pending.timer.unref?.();
   return { status: 'pending', id };
+}
+
+/**
+ * The notification of an open card, like a permission's: the person has
+ * `expiresAt` to notice it, then it is cancelled. Its anchor is the card's id,
+ * which the notification resolver closes on `elicitation_resolved` (answered,
+ * cancelled, expired, withdrawn); `expiresAt` is the net for a card a daemon
+ * restart orphaned. A mission nobody watches never gets here (declined at once).
+ */
+function notifyOpened(view: ElicitationView): void {
+  const mission = dbApi.getMission(view.missionId);
+  createNotification({
+    type: 'action_required',
+    urgent: true,
+    title: `Confirmation requested: ${view.serverName}`,
+    // The server's own message stays on the card: it can run to thousands of characters.
+    body: `Agent ${view.agent} waits for your answer on behalf of ${view.serverName}.`,
+    message: daemonMessage('elicitation_requested', { server: view.serverName, agent: view.agent }),
+    missionId: view.missionId,
+    taskId: dbApi.getTaskByMission(view.missionId)?.id ?? null,
+    anchor: view.id,
+    ownerUserId: mission?.owner_user_id ?? null,
+    expiresAt: view.expiresAt,
+  });
 }
 
 function snapshotOf(view: ElicitationView): ElicitationSnapshot {

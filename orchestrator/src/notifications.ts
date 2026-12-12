@@ -311,9 +311,12 @@ export function startNotificationResolver(): () => void {
     // notification the same way: its anchor is the request's id.
     // Same for a layout proposal applied or ignored, a document answered or closed,
     // and a secret request provided, refused or expired: its anchor is its id.
+    // An MCP elicitation closes the same way (`elicitation_resolved`, whatever
+    // ended it: answer, timeout, turn stopped, request withdrawn).
     if (ev.kind === 'event' && (ev.type === 'permission_resolved' || ev.type === 'permission_expired'
       || ev.type === 'command_request_resolved' || ev.type === 'layout_proposal_resolved'
-      || ev.type === 'ui_document_resolved' || ev.type === 'secret_request_resolved')) {
+      || ev.type === 'ui_document_resolved' || ev.type === 'secret_request_resolved'
+      || ev.type === 'elicitation_resolved')) {
       const anchor = (ev.payload as { id?: string } | null)?.id;
       // Rows to close on the devices — captured BEFORE the dismiss, otherwise
       // they can no longer be listed in the mission-wide branch.
