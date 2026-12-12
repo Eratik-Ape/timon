@@ -72,8 +72,53 @@ docker compose --profile docker up -d app
 The container publishes `127.0.0.1:3100` and is also routed by Traefik on
 `timon.localhost` when you already run a Traefik stack.
 
-> Do not use the `dev` profile. It recompiles each page on demand, which makes
-> the UI unusable, and it carries the same Traefik labels as `app`.
+### Develop the web app
+
+Build and install the daemon as described above, with `app.enabled` set to
+`false`. The development server prepares the web app from source. The commands
+below assume the daemon listens on `127.0.0.1:3000`.
+Use the daemon's actual address for `ORCHESTRATOR_URL` and its data directory
+for `TIMON_HOME` if either has been customised. Pick a free `PORT` if another
+app already uses `3100`.
+
+**Linux and macOS**
+
+```bash
+cd app
+npm ci --include=dev
+HOSTNAME_BIND=localhost ORCHESTRATOR_URL=http://127.0.0.1:3000 npm run dev
+```
+
+**Windows (PowerShell)**
+
+```powershell
+Set-Location app
+npm.cmd ci --include=dev
+$env:HOSTNAME_BIND = 'localhost'
+$env:ORCHESTRATOR_URL = 'http://127.0.0.1:3000'
+npm.cmd run dev
+```
+
+Open `http://localhost:3100`. The `predev` step generates the dictionaries
+and the `en-XA` pseudo-locale. Next compiles each route on first visit, then
+Fast Refresh applies changes to the open page over a WebSocket. The custom
+server also relays terminal WebSockets and incoming MCP requests.
+
+Use a checkout with its own `app/node_modules` for a fresh install. If your
+worktree already links to another checkout's dependencies, reuse the link.
+Turbopack resolves that dependency tree through an additional root. Keep the
+development server on loopback. A proxy used for development must also pass
+the hot-reload WebSocket on `/_next/hmr`.
+
+For a **fixed production build**, stop the development server and run
+`npm run build` followed by `npm start` in `app`. The build and production
+runtime use Webpack so that their artifacts match. Bundle statistics are
+available for opt-in Webpack builds only. The Vault graph loads its renderer
+on demand.
+
+For **Docker**, use the fixed build in the `docker` profile described above.
+For Fast Refresh, run the app directly on your host so it can watch the native
+filesystem. The Compose `dev` and `docker` profiles share the Traefik route.
 
 ---
 

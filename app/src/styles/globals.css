@@ -1,8 +1,11 @@
+/* First, as CSS requires: Turbopack refuses an `@import` after the rules
+ * `@tailwind` expands to. webpack's css-loader already hoisted these two above
+ * the file's own rules, so the cascade is unchanged. */
+@import '@xyflow/react/dist/style.css';
+@import '@xterm/xterm/css/xterm.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-@import '@xyflow/react/dist/style.css';
-@import '@xterm/xterm/css/xterm.css';
 
 /*! Symbols Nerd Font Mono 3.5.1 — Copyright (c) 2014 Ryan L McIntyre — MIT License
  * https://github.com/ryanoasis/nerd-fonts (full text: src/styles/fonts/LICENSE-nerd-fonts) */
