@@ -28,6 +28,9 @@ explains why.
 an agent CLI), how to build and how to run the daemon and the web app from a
 checkout.
 
+See [Develop the web app](GETTING-STARTED.md#develop-the-web-app) for live
+reload on Linux, macOS and Windows, and for the fixed build used by Docker.
+
 ## Where things live
 
 | Area | Path |
