@@ -573,6 +573,11 @@ export const SETTINGS: SettingDef[] = [
   { key: 'TIMON_CHROME_PATH', type: 'string', default: '', group: 'Misc', advanced: true,
     label: 'Chrome used to sign in from the built-in browser',
     description: "Empty = Google Chrome, then Microsoft Edge, then Chromium, found automatically. Full path of the Chrome, Edge or Chromium to open for Sign in with Chrome (the file must be named like one of them); needed only when yours is installed somewhere unusual or as a snap or flatpak." },
+  // Hidden: read from the environment or timon.config.json only, never from the table (env > config > default).
+  { key: 'TIMON_BROWSER_LANES', type: 'string', default: 'per-mission', group: 'Misc', owner: '@timon/browser-embedded', hidden: true,
+    options: ['per-mission', 'shared'],
+    label: 'Built-in browser tabs per mission',
+    description: "per-mission: each mission browses in its own tabs of the profile, sharing its sign-ins. shared: every mission and the panel share the same tabs, as before." },
   { key: 'TIMON_LOG_SYSTEM_PROMPT', type: 'bool', default: false, group: 'Misc',
     label: 'Log the full system prompt',
     description: "Debug: very verbose. Written to prompts-<day>.log in the tmp folder of the Timon home, not to the daemon log.", advanced: true },

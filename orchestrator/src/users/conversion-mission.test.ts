@@ -44,7 +44,8 @@ let reachedElsewhere = 0;
 const app = express();
 app.use(createDaemonAuthMiddleware({ required: true, token: 'conversion-test-daemon' }));
 app.use(express.json());
-registerNativeBrowserRoutes(app, { capabilities: async () => ({ available: true }), call: fakeDesktop });
+// `shared`: the counts below are of page commands; opening a mission lane adds its own (`native-routes-lanes.test.ts`).
+registerNativeBrowserRoutes(app, { laneMode: () => 'shared', capabilities: async () => ({ available: true }), call: fakeDesktop });
 registerBrowserRecordingRoutes(app, { call: fakeDesktop });
 registerMissionRoutes(app);
 // A route a later version adds, listed nowhere: closed to the conversion mission by default.

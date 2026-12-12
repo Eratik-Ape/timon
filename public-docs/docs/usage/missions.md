@@ -420,7 +420,15 @@ Agents can also debug the page you share with them: `list_console_messages` and 
 
 ### Two projects at once
 
-Agents on different browser profiles can browse at the same time. Each profile keeps its own sign-ins and open tabs. Agents using the same profile share its open tabs, including the active tab.
+Agents on different browser profiles can browse at the same time. Each profile keeps its own sign-ins and open tabs.
+
+### Several agents on one profile
+
+Several missions can use the same profile at once. Each mission browses in its own tabs: what one agent opens, selects or closes never moves another agent's page, and a slow page in one mission does not make the others wait. They all share the profile's sign-ins and site data, so a site you signed in to works in every mission. The tabs of a mission close when it ends, or after 15 minutes without a browser command, in which case the agent starts again from a blank tab. The browser panel keeps showing your own tabs.
+
+A profile holds up to three missions browsing at the same time next to your panel; one more is refused until a mission ends. Two agents on the same site share its stored data (a draft, a setting), so the agent is warned when another mission already has that site open: avoid giving two agents the same site of one profile.
+
+To go back to one set of tabs shared by the panel and every agent, set `TIMON_BROWSER_LANES` to `shared`, as an environment variable or in the `settings` of `timon.config.json` (see [Configuration](../installation/configuration.md)).
 
 When a page takes too long to answer a command, the agent can take a fresh snapshot to check the page before trying again. A slow page in one profile does not make another profile wait.
 
