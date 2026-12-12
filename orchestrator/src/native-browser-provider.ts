@@ -78,6 +78,23 @@ function providerRefusal(code: unknown): ApiErrorBody | null {
   return null;
 }
 
+/**
+ * How long the daemon waits for one desktop command. A click is several pointer events of up to
+ * 15 s each on the desktop, after the commands queued before it on the same browser: 20 s cut
+ * slow pages short (incident of 12/12/2026). The agent's MCP waits a little longer than this.
+ */
+export const NATIVE_BROWSER_COMMAND_TIMEOUT_MS = 40_000;
+
+/** A desktop that answers too slowly is busy, not gone: the agent may retry once, unlike a closed desktop. */
+export function browserCommandTimeout(): ApiErrorBody {
+  return apiError('browser_command_timeout', 'The browser command took too long: the page may be busy. Take a snapshot, then retry once.');
+}
+
+function isTimeout(error: unknown): boolean {
+  const name = (error as { name?: unknown } | null)?.name;
+  return name === 'TimeoutError' || name === 'AbortError';
+}
+
 export async function callNativeBrowser(
   profileId: string,
   command: Record<string, unknown>,
@@ -89,7 +106,7 @@ export async function callNativeBrowser(
   try {
     const response = await fetch(`${provider.origin}/command`, {
       method: 'POST', headers: { authorization: `Bearer ${provider.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ ...command, profileId }), signal: AbortSignal.timeout(options.timeoutMs ?? 20_000),
+      body: JSON.stringify({ ...command, profileId }), signal: AbortSignal.timeout(options.timeoutMs ?? NATIVE_BROWSER_COMMAND_TIMEOUT_MS),
       redirect: 'error',
     });
     const result = await response.json() as Record<string, unknown>;
@@ -101,6 +118,8 @@ export async function callNativeBrowser(
     return result;
   } catch (error) {
     if (error instanceof NativeBrowserError) throw error;
+    // Told apart from a closed desktop: that refusal tells the agent to give up the browser.
+    if (isTimeout(error)) throw new NativeBrowserError(browserCommandTimeout(), 504);
     throw new NativeBrowserError(apiError('browser_desktop_unavailable', 'The desktop browser is unavailable. Reopen Timon on its host machine.'), 503);
   }
 }
@@ -145,7 +164,10 @@ export async function nativeBrowserCapabilities(detect?: () => ChromeDetection):
     await callNativeBrowser('_probe', { action: 'status' }, { timeoutMs: 1500 });
     return { available: true, chrome, media: { webrtc: true, encoded: true, iceServers: [] } };
   } catch (error) {
-    const refusal = browserErrorBody(error);
+    // A status answers at once on a live desktop: one that stays silent through the probe counts as gone.
+    const refusal = (error as NativeBrowserError).body?.code === 'browser_command_timeout'
+      ? apiError('browser_desktop_unavailable', 'The desktop browser is unavailable. Reopen Timon on its host machine.')
+      : browserErrorBody(error);
     return { available: false, reason: refusal.error, refusal, chrome };
   }
 }

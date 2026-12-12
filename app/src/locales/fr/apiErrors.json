@@ -494,6 +494,7 @@
     "worktree_failed": "L'opération sur le worktree a échoué : {detail}",
     "browser_refused": "Le navigateur a refusé : {detail}",
     "browser_command_failed": "La commande du navigateur a échoué : {detail}",
+    "browser_command_timeout": "La commande du navigateur a pris trop de temps : la page est peut-être occupée. Réessayez dans un instant.",
     "computer_unavailable": "Le contrôle de l'ordinateur n'est pas prêt : Timon desktop doit être ouvert et les autorisations accordées.",
     "computer_stopped": "Le contrôle de l'ordinateur a été arrêté par l'utilisateur. Il doit d'abord le reprendre.",
     "computer_command_failed": "La commande de l'ordinateur a échoué : {detail}",
