@@ -239,6 +239,32 @@ test('a file of docs/ in the diff (ignored by the repository, force-added): refu
   assert.deepEqual(calls.push, []);
 });
 
+// A blank CRLF or spaces-only line used to make git match every "folder/" the
+// check handed it, so a legitimate subfolder was refused (public issue #441).
+for (const [label, ignoreFile] of [['a blank CRLF line', '\r\n\r\n'], ['a spaces-only line', '   \n\t\n']] as const) {
+  test(`a subfolder with a .gitignore holding ${label}: not refused`, async () => {
+    const f = fixture();
+    writeFileSync(join(f.repo, '.gitignore'), ignoreFile);
+    git(f.repo, 'checkout', '-q', f.branch);
+    commit(f.repo, 'app/src/y.ts', 'feat(y): add y');
+    git(f.repo, 'checkout', '-q', 'main');
+    const out = await openPullRequest({ target: 'task', id: f.taskId, ...REQUEST }, deps(f.repo));
+    assert.ok(out.ok, out.ok ? '' : out.reason);
+  });
+}
+
+test('a really ignored file stays refused next to a CRLF blank line in .gitignore', async () => {
+  const f = fixture();
+  writeFileSync(join(f.repo, '.gitignore'), '/docs\r\n\r\n');
+  git(f.repo, 'checkout', '-q', f.branch);
+  commit(f.repo, 'app/src/y.ts', 'feat(y): add y');
+  commit(f.repo, 'docs/notes.md', 'docs(x): add notes', { force: true });
+  git(f.repo, 'checkout', '-q', 'main');
+  const out = await openPullRequest({ target: 'task', id: f.taskId, ...REQUEST }, deps(f.repo));
+  assert.deepEqual(failedChecks(out), ['private_paths']);
+  assert.ok(!out.ok && /docs\/notes\.md/.test(out.reason) && !/app\//.test(out.reason));
+});
+
 test('the public tree check finds a blocker: refused', async () => {
   const f = fixture();
   publicTree = { ran: true, ok: false, summary: 'Blockers: 2' };

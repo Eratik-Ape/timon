@@ -225,11 +225,11 @@ export interface HistoryPrelude {
 const TODO_TOOLS = ['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskStop'] as const;
 
 /** Card requests and what settles them; ids are the payload's `id`. */
-const CARD_REQUESTS = ['permission_request', 'command_request', 'ui_document', 'layout_proposal', 'setup_avatar_request', 'secret_request', 'fence_refused'] as const;
+const CARD_REQUESTS = ['permission_request', 'command_request', 'ui_document', 'layout_proposal', 'setup_avatar_request', 'secret_request', 'fence_refused', 'elicitation_request'] as const;
 const CARD_RESOLUTIONS = [
   'permission_resolved', 'permission_expired', 'permission_late_answered', 'command_request_resolved',
   'ui_document_resolved', 'layout_proposal_resolved', 'setup_avatar_answered',
-  'secret_request_resolved', 'fence_grant_resolved',
+  'secret_request_resolved', 'fence_grant_resolved', 'elicitation_resolved',
 ] as const;
 /** Updates that move a card without settling it. */
 const CARD_UPDATES = ['permission_timeout_adapted'] as const;

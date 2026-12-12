@@ -124,6 +124,70 @@ test('a registered project rejects a legacy task and inherited worktree from ano
   }
 });
 
+test('a burst of preparations of one code task makes one worktree, and none of them fails (TODO #1350)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'timon-dispatch-burst-'));
+  const repo = join(root, 'repo');
+  let wt: WorktreeInfo | null = null;
+  try {
+    mkdirSync(repo, { recursive: true });
+    execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
+    execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'Initial commit']);
+    const id = randomUUID();
+    const agent = `burst.${id}`;
+    mkdirSync(agentDir(agent), { recursive: true });
+    writeFileSync(join(agentDir(agent), 'config.json'), JSON.stringify({ cwd: repo }));
+    dbApi.createTask(id, 'Burst witness', agent, { type: 'code', baseBranch: 'main' });
+
+    // Two dispatch passes that read the same PENDING row, plus the API: before
+    // the fix, the second `git worktree add -b` failed on "reference already exists".
+    const results = await Promise.all([
+      resolveWorktree(dbApi.getTask(id)!),
+      resolveWorktree(dbApi.getTask(id)!),
+      createTaskWorktree(dbApi.getTask(id)!, 'main'),
+      resolveWorktree(dbApi.getTask(id)!),
+    ]);
+    wt = results[0];
+    assert.ok(wt);
+    for (const info of results) {
+      assert.ok(info, 'every preparation gets the worktree');
+      assert.equal(info.path, wt.path);
+      assert.equal(info.branch, `timon/task/${id}`);
+    }
+    for (const passTask of [dbApi.getTask(id)!]) {
+      assert.equal(await blockIfSharedCheckout(passTask, wt, agent), false);
+      assert.equal(passTask.status, 'PENDING');
+      assert.equal(passTask.worktree_path, wt.path);
+    }
+    const listed = execFileSync('git', ['-C', repo, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' });
+    assert.equal(listed.split('\n').filter((l) => l === `branch refs/heads/timon/task/${id}`).length, 1);
+  } finally {
+    if (wt) await forceRemoveTestWorktree(wt);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a pass whose preparation failed never blocks a task another pass already launched', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'timon-dispatch-late-block-'));
+  const repo = join(root, 'repo');
+  try {
+    mkdirSync(repo, { recursive: true });
+    execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
+    execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'Initial commit']);
+    const id = randomUUID();
+    const agent = `lateblock.${id}`;
+    mkdirSync(agentDir(agent), { recursive: true });
+    writeFileSync(join(agentDir(agent), 'config.json'), JSON.stringify({ cwd: repo }));
+    dbApi.createTask(id, 'Late block witness', agent, { type: 'code' });
+    const stale = dbApi.getTask(id)!;
+    // The winning pass reserved it and its mission runs.
+    assert.ok(dbApi.claimTaskForDispatch(id));
+    assert.equal(await blockIfSharedCheckout(stale, null, agent), true, 'the losing pass launches nothing');
+    assert.equal(dbApi.getTask(id)?.status, 'IN_PROGRESS', 'and leaves the running task alone');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a git that does not answer in time leaves the task pending, and the next pass starts it', async () => {
   const root = mkdtempSync(join(tmpdir(), 'timon-dispatch-slow-git-'));
   const repo = join(root, 'repo');
