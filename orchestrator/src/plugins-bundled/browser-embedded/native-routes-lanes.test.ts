@@ -195,6 +195,16 @@ test('mission A can neither list, activate, close nor capture a tab of mission B
   assert.equal(still.json.result.activeTabId, bTab, 'B\'s active tab did not move');
   assert.ok(tabsOf(still.json.result).includes('https://b.example/'), 'B\'s tab was not closed');
 
+  // B's lane is computable from its mission id: opening or closing a lane is the daemon's alone.
+  const count = calls.length;
+  for (const action of ['laneOpen', 'laneClose']) {
+    assert.equal((await post('mission/command', { action, ...forged }, a.auth)).status, 400, `${action} by a mission`);
+    assert.equal((await post(`${profile.id}/command`, { action, ...forged }, a.auth)).status, 400, `${action} through the profile route`);
+    assert.equal((await post(`${profile.id}/command`, { action, ...forged }, 'user')).status, 400, `${action} by the owner`);
+  }
+  assert.equal(calls.length, count, 'no lane command from a caller reaches the desktop');
+  assert.equal(desktop.get(profile.id)?.lanes.has(b.lane), true, 'B keeps its lane');
+
   const shot = await post('mission/command', { action: 'screenshot', ...forged }, a.auth);
   assert.equal(shot.status, 200);
   assert.equal(Buffer.from(shot.json.result.data, 'base64').toString(), `${a.lane} https://a.example/`, 'A captures its own tab');
