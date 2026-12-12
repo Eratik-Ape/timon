@@ -21,6 +21,8 @@ import { requireMasterKey } from './key.js';
 import { isHostAllowed, parseBrokerSpec, renderInjectedHeader, type BrokerHttpSpec } from './broker-spec.js';
 import { resolveBrokerSecret } from './resolve.js';
 import { boundRequestedSecret, type BoundSecret } from './requests.js';
+import { prepareBrokerUpload, type BrokerMultipart } from './broker-upload.js';
+import { MissionUploadError, type MissionUploadScope } from '../host/mission-upload.js';
 import type { BrokerHttpResult } from '../plugins/sdk-contract/secrets.js';
 export type { BrokerHttpResult } from '../plugins/sdk-contract/secrets.js';
 
@@ -32,6 +34,8 @@ export type BrokerDenialCode =
   | 'wrong-type'         // a `git` identity asked to serve an HTTP call
   | 'host-denied'        // outside the allowlist
   | 'policy-denied'      // inside it, but outside the caller's own network ceiling (a plugin's `pluginPolicy.http`)
+  | 'file-denied'        // no mission scope or no readable file within it
+  | 'file-too-large'     // attached bytes exceed the per-call budget
   | 'bad-request';       // malformed method or path
 
 /**
@@ -58,6 +62,8 @@ export interface BrokerCaller {
    * are bounded by the identity's hosts alone, as before.
    */
   allowTarget?: (url: URL) => string | null;
+  /** The HTTP tool route enables file references and supplies the token-bound scope. */
+  uploadScope?: () => MissionUploadScope | null;
 }
 
 export interface BrokerHttpRequest {
@@ -70,6 +76,7 @@ export interface BrokerHttpRequest {
   host?: string;
   headers?: Record<string, string>;
   body?: unknown;
+  multipart?: BrokerMultipart;
 }
 
 /** Seams for tests: no network, no master key, no database. */
@@ -151,7 +158,8 @@ export async function brokerHttpCall(
     throw new BrokerDeniedError('unknown-identity', `no brokered identity named \`${request.identity}\``);
   }
 
-  const journal = (secretId: string, outcome: 'ok' | 'denied', detail?: string) => {
+  let upload: Awaited<ReturnType<typeof prepareBrokerUpload>> = null;
+  const journal = (secretId: string, outcome: 'ok' | 'denied', detail: string) => {
     dbApi.recordSecretAccess({
       secret_id: secretId,
       name: request.identity,
@@ -159,7 +167,7 @@ export async function brokerHttpCall(
       agent: caller.agent ?? null,
       kind: 'broker',
       outcome,
-      detail: detail ?? null,
+      detail: upload ? `${detail} | files: ${JSON.stringify(upload.files)}` : detail,
       at,
     });
   };
@@ -210,6 +218,20 @@ export async function brokerHttpCall(
     throw new BrokerDeniedError('policy-denied', refused);
   }
 
+  if (caller.uploadScope || request.multipart) {
+    try {
+      if (request.multipart && [spec.inject.name, ...Object.keys(request.headers ?? {})]
+        .some((name) => name.toLowerCase() === 'content-type')) {
+        throw new MissionUploadError('bad-request', 'multipart sets its own Content-Type including the boundary');
+      }
+      upload = await prepareBrokerUpload(request, method, caller.uploadScope ?? (() => null));
+    } catch (error) {
+      if (!(error instanceof MissionUploadError)) throw error;
+      journal(secret.id, 'denied', error.message);
+      throw new BrokerDeniedError(error.code, error.message);
+    }
+  }
+
   let value: string;
   try {
     value = openValue(secret);
@@ -228,10 +250,10 @@ export async function brokerHttpCall(
     headers.set(key, raw);
   }
   headers.set(header.name, header.value);
-  const payload = request.body === undefined || method === 'GET' || method === 'HEAD'
+  const payload = upload?.payload ?? (request.body === undefined || method === 'GET' || method === 'HEAD'
     ? undefined
-    : typeof request.body === 'string' ? request.body : JSON.stringify(request.body);
-  if (payload !== undefined && !headers.has('content-type')) headers.set('content-type', 'application/json');
+    : typeof request.body === 'string' ? request.body : JSON.stringify(request.body));
+  if (typeof payload === 'string' && !headers.has('content-type')) headers.set('content-type', 'application/json');
 
   // A `once` value's one use is CLAIMED here, before it is handed to the
   // network stack: the fetch below is awaited, and a second call that read the
@@ -263,10 +285,19 @@ export async function brokerHttpCall(
   } catch (e) {
     spend();
     journal(secret.id, 'denied', 'transport error');
+    if (upload) throw new BrokerDeniedError('bad-request', `call to ${url.hostname} failed while uploading files`);
     // The message can only contain what we built plus the host — never `value`.
     throw new BrokerDeniedError('bad-request', `call to ${url.hostname} failed: ${scrub((e as Error).message, value)}`);
   }
   spend();
+
+  if (upload) {
+    // A server can echo an arbitrary slice or re-encoding of a file. Avoid
+    // reflecting any response bytes when a call carried a local file.
+    void response.body?.cancel().catch(() => {});
+    journal(secret.id, 'ok', `${method} ${url.hostname} → ${response.status}`);
+    return { status: response.status, body: '', host: url.hostname };
+  }
 
   let raw: string;
   try {

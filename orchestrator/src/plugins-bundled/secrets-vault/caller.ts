@@ -13,6 +13,7 @@
  * variable inherited from a parent mission.
  */
 import type { Request } from 'express';
+import { liveMissionUploadScope } from '../../agent.js';
 import { dbApi } from '../../db.js';
 import { loadConfig } from '../../agent-config.js';
 import { taskProjectSlug } from '../../task-project.js';
@@ -32,7 +33,7 @@ export function callerFromRequest(req: Request): BrokerCaller {
     // it carries no identity, so it gets no grant beyond `global`. The header
     // is deliberately NOT used as a fallback agent name — that would make the
     // scoping trivially forgeable.
-    return { missionId, agent: null, project: null };
+    return { missionId, agent: null, project: null, uploadScope: () => null };
   }
   const task = mission.task_id ? dbApi.getTask(mission.task_id) : undefined;
   let project: string | null = null;
@@ -44,5 +45,11 @@ export function callerFromRequest(req: Request): BrokerCaller {
     // which narrows the grants rather than widening them.
     project = task?.project ?? null;
   }
-  return { missionId: mission.id, agent: mission.agent_name, project };
+  // File reads must never inherit the legacy header fallback used by git.
+  return {
+    missionId: mission.id,
+    agent: mission.agent_name,
+    project,
+    uploadScope: () => tokenMission ? liveMissionUploadScope(tokenMission) : null,
+  };
 }

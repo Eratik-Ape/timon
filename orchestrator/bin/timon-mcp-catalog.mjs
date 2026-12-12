@@ -1363,7 +1363,11 @@ const TOOLS = [
       'credential itself and returns { status, body, host }. The value never ' +
       'enters your environment, your command lines or this response. ' +
       'Only hosts declared on the identity can be reached, and redirects are ' +
-      'not followed. Every call is journalled.',
+      'not followed. Every call is journalled. To upload a blog cover, pass ' +
+      '`multipart: { fields: { coverImageAlt: "Alt text" }, files: { file: "/absolute/cover.webp" } }` ' +
+      'or `body: { imageBase64: { "$file_base64": "/absolute/cover.webp" }, coverImageAlt: "Alt text" }`. ' +
+      'The daemon reads files in your working directory, extra folders or mission TMPDIR. ' +
+      'File uploads are limited to 10 MiB total and return an empty response body.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1372,7 +1376,29 @@ const TOOLS = [
         path: { type: 'string', description: 'Absolute path on the target host, starting with /. Not a full URL.' },
         host: { type: 'string', description: 'Host to call, when the identity allows several. Defaults to the first allowed.' },
         headers: { type: 'object', description: 'Extra request headers. The injected credential header cannot be overridden.' },
-        body: { description: 'Request body. An object is sent as JSON.' },
+        body: { description: 'Request body. Objects are sent as JSON. Replace a JSON value with { "$file_base64": "/absolute/path" } to send the bytes encoded as base64.' },
+        multipart: {
+          type: 'object',
+          description: 'Multipart body, exclusive with body. Leave the Content-Type header to Timon.',
+          properties: {
+            fields: { type: 'object', additionalProperties: { type: 'string' }, description: 'Text fields keyed by part name.' },
+            files: {
+              type: 'object',
+              description: 'File parts keyed by part name. Give a local absolute path or { path, contentType }.',
+              additionalProperties: {
+                anyOf: [
+                  { type: 'string' },
+                  {
+                    type: 'object', additionalProperties: false, required: ['path', 'contentType'],
+                    properties: { path: { type: 'string' }, contentType: { type: 'string' } },
+                  },
+                ],
+              },
+            },
+          },
+          required: ['files'],
+          additionalProperties: false,
+        },
       },
       required: ['identity', 'path'],
     },
@@ -1864,7 +1890,7 @@ async function runTool(rawName, args, ctx) {
       // The daemon resolves WHO is asking from the mission row, not from what
       // we send here: identity and grant are not ours to claim.
       const body = { identity: args.identity, path: args.path };
-      for (const key of ['method', 'host', 'headers', 'body']) {
+      for (const key of ['method', 'host', 'headers', 'body', 'multipart']) {
         if (args[key] !== undefined) body[key] = args[key];
       }
       return await call('POST', '/api/secrets/broker/http', body);

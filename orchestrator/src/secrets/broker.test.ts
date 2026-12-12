@@ -1,13 +1,22 @@
 /**
  * The broker runtime (SECRETS-VAULT.md §6.2, §8; invariants §12.1, §12.3, §12.7,
- * §12.8). No network: `fetchImpl` is injected, so what is exercised is the
- * decision — who may call, where, and what comes back.
+ * §12.8). The broker uses injected fetches, with a loopback witness for the
+ * actual upload encoding.
  */
 // Isolates TIMON_HOME BEFORE any module touching Timon state (see test-home.ts).
 import '../test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join, sep } from 'node:path';
 import { dbApi } from '../db.js';
+import { missionTmpDir } from '../host/isolation.js';
+import { missionUploadScope } from '../host/mission-upload.js';
+import { TIMON_HOME } from '../paths.js';
 import { brokerGitCredential, brokerHttpCall, BrokerDeniedError, MAX_BODY } from './broker.js';
 import { resolveBrokerSecret, resolveSecretsFor } from './resolve.js';
 
@@ -78,8 +87,8 @@ test('a host outside the allowlist is refused and journalled, without a call', a
   let called = false;
   await assert.rejects(
     () => brokerHttpCall(
-      { identity: secret.name, host: 'evil.example', path: '/x' },
-      caller,
+      { identity: secret.name, host: 'evil.example', path: '/x', method: 'POST', multipart: { files: { file: 'cover.webp' } } },
+      { ...caller, uploadScope: () => assert.fail('denied host resolved the file scope') },
       deps(async () => { called = true; return new Response('', { status: 200 }); }),
     ),
     (e: BrokerDeniedError) => e.code === 'host-denied',
@@ -123,7 +132,11 @@ test('a path cannot smuggle another host past the allowlist', async () => {
 test('a call without a grant is refused AND journalled `denied`', async () => {
   const secret = brokered({ grants: [['agent', 'someone.else']] });
   await assert.rejects(
-    () => brokerHttpCall({ identity: secret.name, path: '/x' }, caller, deps()),
+    () => brokerHttpCall(
+      { identity: secret.name, path: '/x', method: 'POST', body: { imageBase64: { $file_base64: 'cover.webp' } } },
+      { ...caller, uploadScope: () => assert.fail('denied grant resolved the file scope') },
+      deps(),
+    ),
     (e: BrokerDeniedError) => e.code === 'no-grant',
   );
   const log = dbApi.listSecretAccess(secret.id);
@@ -196,6 +209,125 @@ test('an agent call carries no ceiling: its behaviour is unchanged', async () =>
   const secret = brokered({ hosts: ['api.github.com'] });
   const result = await brokerHttpCall({ identity: secret.name, path: '/user' }, caller, deps());
   assert.equal(result.status, 200);
+});
+
+function uploadFixture() {
+  const fixture = mkdtempSync(join(TIMON_HOME, 'upload-fixture-'));
+  const extra = join(fixture, 'extra');
+  const privateDir = join(fixture, 'private');
+  const timonHome = join(fixture, 'timon');
+  const worktree = join(timonHome, 'worktrees', 'task');
+  const scratch = missionTmpDir(timonHome, 'm-upload');
+  for (const dir of [extra, privateDir, worktree, scratch]) mkdirSync(dir, { recursive: true });
+  const scope = missionUploadScope({ cwd: worktree, extraDirs: [extra], tmpDir: scratch, home: fixture, timonHome });
+  return { worktree, extra, privateDir, scratch, timonHome, uploadScope: () => scope };
+}
+
+test('uploads multipart and nested base64 bytes over HTTP and journals only file metadata', async (t) => {
+  const { worktree, extra, scratch, uploadScope } = uploadFixture();
+  const contents = Buffer.concat([Buffer.from('RIFF\x12\x00\x00\x00WEBP'), Buffer.from('upload-only-marker\xff', 'latin1')]);
+  const cover = join(worktree, 'cover.webp');
+  const other = join(extra, 'extra.dat');
+  const tmp = join(scratch, 'tmp.dat');
+  for (const path of [cover, other, tmp]) writeFileSync(path, contents);
+
+  const received: { method?: string; headers: Headers; bytes: Buffer }[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const bytes = Buffer.concat(chunks);
+    const headers = new Headers();
+    for (const [key, value] of Object.entries(req.headers)) {
+      if (typeof value === 'string') headers.set(key, value);
+    }
+    received.push({ method: req.method, headers, bytes });
+    // Echo the request, including the file, as some APIs do in debugging mode.
+    res.writeHead(201);
+    res.end(bytes);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const target = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const secret = brokered();
+  const send = deps(async (url, init) => {
+    assert.equal(url, 'https://api.github.com/cover');
+    assert.equal(init?.redirect, 'manual');
+    return fetch(target, init);
+  });
+  const request = { identity: secret.name, path: '/cover', method: 'POST' };
+  const agent = { ...caller, uploadScope };
+  const multipart = await brokerHttpCall({
+    ...request, multipart: { fields: { coverImageAlt: 'Alt text' }, files: { file: cover, extra: { path: other, contentType: 'application/pdf' } } },
+  }, agent, send);
+  const json = await brokerHttpCall({
+    ...request, method: 'PUT', body: { coverImage: { base64: { $file_base64: tmp }, alt: 'Alt text' } },
+  }, agent, send);
+  for (const result of [multipart, json]) assert.deepEqual(result, { status: 201, body: '', host: 'api.github.com' });
+  assert.deepEqual(received.map((req) => req.method), ['POST', 'PUT']);
+  const [formRequest, jsonRequest] = received;
+  assert.ok(formRequest && jsonRequest);
+  for (const req of received) assert.equal(req.headers.get('authorization'), `Bearer ${VALUE}`);
+  assert.match(formRequest.headers.get('content-type')!, /^multipart\/form-data; boundary=/);
+  const parts = await new Response(new Uint8Array(formRequest.bytes), { headers: formRequest.headers }).formData();
+  assert.equal(parts.get('coverImageAlt'), 'Alt text');
+  for (const [field, name, mime] of [['file', 'cover.webp', 'image/webp'], ['extra', 'extra.dat', 'application/pdf']]) {
+    const part = parts.get(field!);
+    assert.ok(part instanceof File);
+    assert.equal(part.name, name);
+    assert.equal(part.type, mime);
+    assert.deepEqual(Buffer.from(await part.arrayBuffer()), contents);
+  }
+  assert.equal(jsonRequest.headers.get('content-type'), 'application/json');
+  assert.deepEqual(JSON.parse(jsonRequest.bytes.toString()), { coverImage: { base64: contents.toString('base64'), alt: 'Alt text' } });
+
+  const details = dbApi.listSecretAccess(secret.id).map((entry) => entry.detail);
+  assert.equal(details.length, 2);
+  const logged = details.flatMap((detail) => JSON.parse(detail!.split(' | files: ')[1]!));
+  assert.deepEqual(logged.map((file) => file.name).sort(), ['cover.webp', 'extra.dat', 'tmp.dat']);
+  for (const file of logged) {
+    assert.deepEqual(Object.keys(file), ['name', 'size', 'sha256']);
+    assert.equal(file.size, contents.length);
+    assert.equal(file.sha256, createHash('sha256').update(contents).digest('hex'));
+  }
+  assert.ok(!JSON.stringify(details).includes('upload-only-marker'));
+  assert.ok(!JSON.stringify(details).includes(contents.toString('base64')));
+});
+
+test('refuses outside paths, escaping symlinks, Timon state, parent segments and oversized uploads before opening the secret', async () => {
+  const { worktree, privateDir, timonHome, uploadScope } = uploadFixture();
+  const outside = join(privateDir, 'cover.webp');
+  const hidden = join(worktree, '.env');
+  const state = join(timonHome, 'daemon-token');
+  const big = join(worktree, 'large.webp');
+  const half = join(worktree, 'half.webp');
+  for (const path of [outside, hidden, state, big, half]) writeFileSync(path, '');
+  truncateSync(big, 10 * 1024 * 1024 + 1);
+  truncateSync(half, 5 * 1024 * 1024 + 1);
+  // A directory junction exercises the same escape on Windows without
+  // needing the privilege that creating a file symlink can require.
+  const link = join(worktree, 'escape');
+  symlinkSync(privateDir, link, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const secret = brokered();
+  const blocked = {
+    openValue: () => assert.fail('denied upload opened the secret'),
+    fetchImpl: async () => assert.fail('denied upload reached fetch'),
+  };
+  const call = (path: string) => brokerHttpCall(
+    { identity: secret.name, method: 'POST', path: '/cover', body: { imageBase64: { $file_base64: path } } },
+    { ...caller, uploadScope },
+    blocked,
+  );
+  for (const path of [outside, hidden, state, join(link, 'cover.webp')]) {
+    await assert.rejects(call(path), { code: 'file-denied' });
+  }
+  await assert.rejects(call(`${worktree}${sep}..${sep}task${sep}large.webp`), { code: 'bad-request' });
+  await assert.rejects(call(big), { code: 'file-too-large', message: /10 MiB/ });
+  await assert.rejects(brokerHttpCall({
+    identity: secret.name, method: 'POST', path: '/cover',
+    multipart: { files: { a: half, b: half } },
+  }, { ...caller, uploadScope }, blocked), { code: 'file-too-large' });
 });
 
 test('the agent cannot override the injected header', async () => {
