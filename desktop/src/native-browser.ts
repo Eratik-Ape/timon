@@ -72,23 +72,27 @@ interface BrowserDownload {
   item?: DownloadItem;
 }
 interface BrowserUpload { id: string; chooserId: string; name: string; size: number; offset: number; path: string }
-interface BrowserProfile {
+interface Lane {
   id: string;
-  session: Session;
   host: BrowserWindow;
   tabs: Map<string, BrowserTab>;
   activeTabId: string;
   viewport: typeof DEFAULT_VIEWPORT;
-  directory: string;
   stopping: boolean;
   dialogs: Map<string, BrowserDialog>;
   fileChooser: BrowserFileChooser | null;
   permissions: Map<string, BrowserPermission>;
-  grantedPermissions: Set<string>;
-  downloads: Map<string, BrowserDownload>;
   uploads: Map<string, BrowserUpload>;
   contextMenu: Record<string, unknown> | null;
   audioMuted: boolean;
+}
+interface ProfileSession {
+  id: string;
+  session: Session;
+  directory: string;
+  stopping: boolean;
+  grantedPermissions: Set<string>;
+  downloads: Map<string, BrowserDownload>;
   storageFlush: ReturnType<typeof setInterval> | null;
   cookieFlush: ReturnType<typeof setTimeout> | null;
   /** In memory only: collected by recordStop or returned by `stop`, dropped when the app quits. */
@@ -113,6 +117,7 @@ interface BrowserProfile {
   /** The capture ids the PWA draws pins for (its queue, its open bubble), set by `annotatePins`. */
   pwaFollowed: string[];
 }
+interface BrowserProfile extends ProfileSession, Lane {}
 interface PwaPin { tabId: string; anchor: string; rect: AnnotationRect | null }
 /** The preload remembers as many elements; past it, the oldest the PWA no longer follows is forgotten. */
 const PWA_PINS_MAX = 64;
