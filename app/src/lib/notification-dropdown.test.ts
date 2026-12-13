@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { PluginPermissionScope } from './plugin-permission-requests';
 
 /**
  * The maintainer's request: the top bar's bell opened the archive page, where a quick look at the
@@ -19,7 +20,7 @@ async function withDom<T>(run: (dom: Dom, react: typeof import('react')) => Prom
     Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
   };
   install('self', dom.window);
-  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'MutationObserver', 'Event', 'KeyboardEvent', 'getComputedStyle']) {
+  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Node', 'NodeFilter', 'MutationObserver', 'CustomEvent', 'Event', 'KeyboardEvent', 'getComputedStyle']) {
     install(key, key === 'window' ? dom.window : (dom.window as unknown as Record<string, unknown>)[key]);
   }
   install('IS_REACT_ACT_ENVIRONMENT', true);
@@ -40,15 +41,28 @@ const NOTIFS = [
   { id: 'n1', type: 'alert', urgent: 1, title: 'CI broken', body: 'build failed', task_id: null, mission_id: 'm1', anchor: null, created_at: Date.now(), agent: 'timon.coder' },
   { id: 'n2', type: 'report', urgent: 0, title: 'Dream ready', body: null, task_id: null, mission_id: null, anchor: null, created_at: Date.now(), agent: null },
 ];
+const PERMISSION_ID = '39a3c2a8-a550-43cb-bede-3de654aeaaf7';
+const PLUGIN_ID = 'incident-relay';
+const PERMISSIONS = '/api/ui/plugins/-/permission-requests';
+const PERMISSION_CARD = {
+  ...NOTIFS[1]!,
+  type: 'action_required',
+  anchor: `plugin-spawn:${PLUGIN_ID}`,
+  message_code: JSON.stringify({
+    code: 'plugin_spawn_requested', params: { pluginId: PLUGIN_ID, unsigned: 'yes', via: 'ctx.missions.spawn' },
+  }),
+};
 
 type Call = { url: string; method: string; body?: string };
-type Notif = (typeof NOTIFS)[number];
+type Notif = Omit<(typeof NOTIFS)[number], 'anchor'> & { anchor: string | null; message_code?: string };
 
 /** Routed by URL: the feed's settings come from the layout store, the list
  *  from the notification center (which answers per-kind `counts` only when
  *  asked to — the first tests keep the older shape). */
 type FakeOpts = {
   notifs?: Notif[];
+  superadmin?: boolean;
+  permissionScope?: PluginPermissionScope;
   prefs?: unknown;
   counts?: boolean;
   withSettings?: boolean;
@@ -72,6 +86,21 @@ function fakeFetch(calls: Call[], opts: FakeOpts = {}) {
   return async (input: string, init?: { method?: string; body?: string }) => {
     const method = init?.method ?? 'GET';
     calls.push({ url: input, method, body: init?.body });
+    if (input === '/api/ui/auth/me') {
+      return Response.json({ user: { id: 'viewer', is_superadmin: opts.superadmin === true } });
+    }
+    if (input === PERMISSIONS) {
+      return Response.json({ requests: [{
+        id: PERMISSION_ID, pluginId: PLUGIN_ID, scope: opts.permissionScope ?? { kind: 'missions:spawn' }, createdAt: PERMISSION_CARD.created_at,
+        reason: 'Open an incident mission when a check fails.',
+      }] });
+    }
+    if (input === '/api/ui/plugins') {
+      return Response.json({ plugins: [{ id: PLUGIN_ID, label: 'Incident Relay', signed: false, source: 'third-party' }] });
+    }
+    if (input === `${PERMISSIONS}/${PERMISSION_ID}`) {
+      return Response.json({ status: 'denied' });
+    }
     if (input.startsWith('/api/ui/layout')) {
       if (method === 'PUT') {
         if (failPuts > 0) { failPuts -= 1; return new Response(null, { status: 500 }); }
@@ -110,6 +139,7 @@ async function renderBell(
     // Each test is a fresh document: nothing read by the previous one.
     const { resetNotificationPrefsForTest } = await import('@/hooks/use-notification-prefs');
     const { forgetStoredLayouts } = await import('@/hooks/use-stored-layout');
+    const { refreshMe } = await import('@/hooks/use-me');
     resetNotificationPrefsForTest();
     forgetStoredLayouts();
     const { createRoot } = await import('react-dom/client');
@@ -120,6 +150,7 @@ async function renderBell(
     const root = createRoot(host);
     try {
       await React.act(async () => {
+        await refreshMe();
         root.render(React.createElement(React.Fragment, null,
           React.createElement(NotificationBell),
           opts.withSettings ? React.createElement(NotificationFeedSettings) : null,
@@ -168,6 +199,64 @@ test('marking one notification as read dismisses it, and the badge follows', asy
     assert.ok(calls.some((c) => c.method === 'POST' && c.url === '/api/ui/notifications/n1/dismiss'));
     assert.equal(document.querySelectorAll('[data-notification]').length, 1);
     assert.doesNotMatch(bell.textContent ?? '', /2/);
+  });
+});
+
+test('only a superadmin can open the bell permission dialog, and cancelling leaves the request pending', async () => {
+  await renderBell(async (host, React, calls) => {
+    await React.act(async () => { host.querySelector('button')!.click(); });
+    assert.ok(!Array.from(document.querySelectorAll('button')).some((button) => button.textContent === 'Allow'));
+    assert.ok(!calls.some(({ url }) => url.startsWith(PERMISSIONS)));
+  }, { notifs: [PERMISSION_CARD] });
+
+  await renderBell(async (host, React, calls) => {
+    const bell = host.querySelector('button')!;
+    const click = async (label: string) => {
+      const button = Array.from(document.querySelectorAll('button')).find((candidate) => candidate.textContent === label);
+      assert.ok(button, label);
+      await React.act(async () => { button.click(); });
+    };
+    const open = async () => {
+      await React.act(async () => { bell.click(); });
+      await click('Allow');
+      assert.equal(bell.getAttribute('aria-expanded'), 'false');
+      const dialog = document.querySelector('[aria-modal="true"], [role="dialog"]')!;
+      assert.match(dialog.textContent!, /Incident Relay.*Unsigned.*Start missions.*Reason.*Open an incident mission.*Written by the plugin/);
+    };
+    await open();
+    await click('Cancel');
+    assert.ok(!calls.some(({ method }) => method === 'POST'));
+
+    await open();
+    await click('Refuse');
+    assert.deepEqual(calls.filter(({ method }) => method === 'POST'), [{
+      method: 'POST', url: `${PERMISSIONS}/${PERMISSION_ID}`, body: '{"decision":"deny"}',
+    }]);
+  }, { notifs: [PERMISSION_CARD], superadmin: true });
+});
+
+test('the MCP permission dialog shows the target and exact endpoint before approval', async () => {
+  const scope = { kind: 'mcp:attach', server: 'lookup', agent: 'acme.writer', url: 'https://mcp.example.test/tools' } as const;
+  await renderBell(async (host, React, calls) => {
+    const click = async (label: string, root: ParentNode) => {
+      const button = Array.from(root.querySelectorAll('button')).find((candidate) => candidate.textContent === label);
+      assert.ok(button, label);
+      await React.act(async () => { button.click(); });
+    };
+    await React.act(async () => { host.querySelector('button')!.click(); });
+    await click('Allow', document);
+    const dialog = document.querySelector('[aria-modal="true"], [role="dialog"]')!;
+    assert.match(dialog.textContent!, /Attach an MCP server.*Agent.*acme\.writer.*MCP server.*lookup/);
+    assert.ok(dialog.textContent?.includes(scope.url));
+    assert.ok(!calls.some(({ method }) => method === 'POST'));
+    await click('Allow', dialog);
+    assert.deepEqual(calls.filter(({ method }) => method === 'POST'), [{
+      method: 'POST', url: `${PERMISSIONS}/${PERMISSION_ID}`, body: '{"decision":"approve"}',
+    }]);
+  }, {
+    notifs: [{ ...PERMISSION_CARD, anchor: `plugin-permission:${PERMISSION_ID}` }],
+    superadmin: true,
+    permissionScope: scope,
   });
 });
 

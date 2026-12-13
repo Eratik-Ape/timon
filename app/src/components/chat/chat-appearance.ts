@@ -67,6 +67,8 @@ export type ChatAppearance = {
    * that entered it.
    */
   focusMode: boolean;
+  /** The conversation's title, centred above the thread. */
+  showTitle: boolean;
   /** What Enter does while a turn runs; Ctrl/Cmd+Enter does the other. */
   enterWhileWorking: WorkingEnterMode;
 };
@@ -93,6 +95,7 @@ export const CHAT_APPEARANCE_DEFAULTS: ChatAppearance = {
   // dark theme a borderless card melted into the page.
   showInputBorder: true,
   focusMode: false,
+  showTitle: true,
   enterWhileWorking: 'steer',
 };
 
@@ -150,6 +153,7 @@ export function readAppearance(raw: unknown): ChatAppearance {
     showContext: bool(o.showContext, CHAT_APPEARANCE_DEFAULTS.showContext),
     showInputBorder: bool(o.showInputBorder, CHAT_APPEARANCE_DEFAULTS.showInputBorder),
     focusMode: bool(o.focusMode, CHAT_APPEARANCE_DEFAULTS.focusMode),
+    showTitle: bool(o.showTitle, CHAT_APPEARANCE_DEFAULTS.showTitle),
     enterWhileWorking: WORKING_ENTER_MODES.includes(o.enterWhileWorking as WorkingEnterMode)
       ? (o.enterWhileWorking as WorkingEnterMode)
       : CHAT_APPEARANCE_DEFAULTS.enterWhileWorking,
@@ -157,7 +161,7 @@ export function readAppearance(raw: unknown): ChatAppearance {
 }
 
 /** Flips one boolean. The mode is set, not toggled — hence its own setter. */
-export function toggleAppearance(a: ChatAppearance, key: ComposerToggle | 'flatBubbles' | 'showInputBorder' | 'focusMode'): ChatAppearance {
+export function toggleAppearance(a: ChatAppearance, key: ComposerToggle | 'flatBubbles' | 'showInputBorder' | 'focusMode' | 'showTitle'): ChatAppearance {
   return { ...a, [key]: !a[key] };
 }
 

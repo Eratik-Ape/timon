@@ -7,6 +7,7 @@
     "extra_dirs_invalid": "This list of folders is not valid: each folder needs an absolute path and an access, read or write.",
     "fence_grant_session_required": "Only a person signed in to the app can answer this card.",
     "fence_grant_invalid": "This answer is not valid: allow or refuse.",
+    "usage_since_invalid": "This period is not valid: use a duration such as 24h, 7d or 2w, or a date.",
     "card_timeout_invalid": "This delay is not valid: give a whole number of milliseconds, or remove the setting to use the global delay.",
     "fence_refusal_not_found": "This card no longer offers a folder to open.",
     "fence_grant_settled": "This card was already answered.",

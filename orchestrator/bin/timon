@@ -1045,6 +1045,9 @@ Projects (agent roles per project):
   timon project card-timeout <slug> [--minutes N | --reset]
                                              the delay before an autonomous mission's Allow / Deny card of
                                              the project is auto-denied (0 = never; --reset = global setting)
+  timon project usage <slug> [--since 7d] [--json]
+                                             tokens the project's missions consumed over the period, per
+                                             backend and account (input, output, cache apart); default 7d
   timon project create <slug> [--name TEXT] [--cwd PATH] [--workspace NAME] [--create-workspace]
                        [--color #RRGGBB] [--icon TEXT] [--speech TEXT] [--kind TEXT] [--status TEXT]
                                              registers a project; the cwd must already exist on the host
@@ -1284,7 +1287,10 @@ Resources (anti-saturation guard for the machine):
 
 Third-party plugins (hot-loaded, no daemon restart):
   timon plugin list [--json]                 installed, version, enabled, refused
-  timon plugin add <spec> [--yes]            npm install (name, .tgz, .zip or dir)
+  timon plugin add <spec> [--yes] [--approve-spawn [--approver <email>]]
+                                             npm install (name, .tgz, .zip or dir); --approve-spawn allows
+                                             it to start missions (never implied by --yes), on the
+                                             subscription of the only superadmin or of --approver's
   timon plugin remove <id>                   npm uninstall (data kept)
   timon plugin enable <id> | disable <id>    toggles in timon.config.json
   timon plugin check <dir> [--json] [--strict] [--deny <word>]…
@@ -3149,6 +3155,41 @@ async function cmdProjectCardTimeout(argv) {
   process.stdout.write(JSON.stringify(j, null, 2) + '\n');
 }
 
+const USAGE_USAGE = 'usage: timon project usage <slug> [--since 24h|7d|2w|ISO date] [--json]\n';
+
+/** `project usage`: tokens the project's missions consumed, per backend and account. */
+async function cmdProjectUsage(argv) {
+  const json = argv.includes('--json');
+  const rest = argv.filter((a) => a !== '--json');
+  const since = takeFlag(rest, 'since');
+  const slug = rest[0];
+  if (!slug || rest.length > 1) {
+    process.stderr.write(USAGE_USAGE);
+    process.exit(64);
+  }
+  const query = since ? `?since=${encodeURIComponent(since)}` : '';
+  const j = await http('GET', `/api/projects/${encodeURIComponent(slug)}/usage${query}`);
+  if (json) {
+    process.stdout.write(JSON.stringify(j, null, 2) + '\n');
+    return;
+  }
+  const n = (v) => Number(v).toLocaleString('en-US');
+  const label = (r) => (r.account_name ? `${r.backend} (${r.account_name})` : r.account ? `${r.backend} (${r.account})` : r.backend);
+  process.stdout.write(`${slug}: usage since ${new Date(j.since).toISOString()}\n`);
+  if (!j.rows.length) {
+    process.stdout.write('  nothing consumed over this period\n');
+    return;
+  }
+  const lines = [...j.rows, { ...j.total, backend: 'total', account: null, account_name: null }].map((r) => [
+    label(r), n(r.input_tokens), n(r.output_tokens), n(r.cache_read_tokens + r.cache_creation_tokens), n(r.turns),
+  ]);
+  const head = ['backend', 'input', 'output', 'cache', 'turns'];
+  const widths = head.map((h, i) => Math.max(h.length, ...lines.map((l) => l[i].length)));
+  const fmt = (cells) => '  ' + cells.map((c, i) => (i === 0 ? c.padEnd(widths[i]) : c.padStart(widths[i]))).join('  ') + '\n';
+  process.stdout.write(fmt(head));
+  for (const l of lines) process.stdout.write(fmt(l));
+}
+
 const PROJECT_META_FLAGS = ['name', 'cwd', 'workspace', 'color', 'icon', 'speech', 'kind', 'status'];
 
 /** `project create|update`: same body as the MCP tools. An unknown workspace is refused unless --create-workspace. */
@@ -3200,6 +3241,7 @@ async function cmdProject(argv) {
     case 'get-integration': return cmdProjectGetIntegration(rest);
     case 'set-integration': return cmdProjectSetIntegration(rest);
     case 'card-timeout': return cmdProjectCardTimeout(rest);
+    case 'usage':     return cmdProjectUsage(rest);
     case 'create':
     case 'update':    return cmdProjectWrite(sub, rest);
     case 'demo': {
@@ -3208,7 +3250,7 @@ async function cmdProject(argv) {
       return;
     }
     default:
-      process.stderr.write('usage: timon project <list|roles|set-role|get-integration|set-integration|card-timeout|create|update|demo> …\n');
+      process.stderr.write('usage: timon project <list|roles|set-role|get-integration|set-integration|card-timeout|usage|create|update|demo> …\n');
       process.exit(64);
   }
 }
@@ -5068,6 +5110,94 @@ async function daemonNodeRuntime() {
   return currentNodeRuntime('local');
 }
 
+/**
+ * `missions:spawn` is a consent of its own, asked after "Install and activate?":
+ * starting missions spends the machine's AI subscriptions, which installing the
+ * code does not say. `--yes` never grants it; `--approve-spawn` does. A signed
+ * package is already allowed by its signature (`autoApproveSigned`), and an id
+ * in `pluginPolicy.spawn.denied` is never approved here.
+ *
+ * The CLI writes the operator's file; a daemon already running reads a grant
+ * ADDED to it at its next restart (`narrowLivePluginGrants` only narrows), so
+ * the line says so and names the sheet that applies it at once.
+ *
+ * The plugin's missions run on the subscription of whoever approved it
+ * (`plugins/spawn-approver.ts`). The operator's shell stands for a superadmin:
+ * the only one, or the one `--approver` names. With several and none named,
+ * nothing is approved: an approval nobody stands for would leave every mission
+ * on a person's subscription refused. The approver is recorded in the database
+ * the CLI already opens; the daemon keeps it while the file approves the id.
+ */
+async function approvePluginSpawn(result, rest, approverSpec) {
+  if (!result.manifest?.permissions?.includes('missions:spawn')) return null;
+  let mod;
+  let grants;
+  try {
+    mod = await loadDist('plugins/spawn-approval');
+    grants = await loadDist('plugins/policy-grants');
+  } catch { return null; }
+  // A dist/ built before the approver existed still approves, as it used to.
+  const approvers = await loadDist('plugins/spawn-approver').catch(() => null);
+  const view = mod.spawnApprovalView(result.id, result.signature.ok ? 'signed' : 'unsigned');
+  const quota = `at most ${view.max} per ${Math.round(view.windowMs / 60_000)} min`;
+  if (view.state === 'denied') return { state: 'denied', text: 'missions: refused (pluginPolicy.spawn.denied in timon.config.json)' };
+  if (view.state === 'approved') {
+    const text = `missions: already allowed (pluginPolicy.spawn.approved), ${quota}`;
+    // Names who pays for an approval written by hand, or moves it to another superadmin.
+    if (!approverSpec || !approvers) return { state: 'approved', text };
+    const who = approvers.operatorSpawnApprover(approverSpec);
+    if (who.kind !== 'named') return { state: 'approved', text: `${text}; ${approverSpec} is not an active superadmin of this instance, approver unchanged` };
+    approvers.recordPluginSpawnApprover(result.id, who.userId);
+    return { state: 'approved', approver: who.email, text: `${text}, on the subscription of ${who.email}` };
+  }
+  if (view.state === 'signed') return { state: 'signed', text: `missions: allowed by its signature, ${quota}` };
+  let approve = rest.includes('--approve-spawn');
+  if (!approve && !rest.includes('--yes') && process.stdin.isTTY) {
+    approve = await confirm(
+      `${result.id} may start missions, which use this machine's AI subscriptions (${quota}).\n`
+      + 'Allow it to start missions? [y/N] ',
+    );
+  }
+  if (!approve) {
+    return {
+      state: 'none',
+      text: 'missions: NOT allowed — its first mission will be refused. Allow it from its sheet in Plugins, '
+        + 'or add it to pluginPolicy.spawn.approved in timon.config.json',
+    };
+  }
+  let who = approvers ? approvers.operatorSpawnApprover(approverSpec) : { kind: 'nobody' };
+  if (who.kind === 'several' && process.stdin.isTTY) {
+    const answer = await askLine(
+      `This instance has several superadmins (${who.emails.join(', ')}).\n`
+      + 'Whose subscription do its missions use? Email: ',
+    );
+    if (answer) who = approvers.operatorSpawnApprover(answer);
+  }
+  if (who.kind === 'several') {
+    return {
+      state: 'none',
+      text: `missions: NOT allowed — this instance has several superadmins (${who.emails.join(', ')}): `
+        + 'name whose subscription its missions use with --approver <email>, or allow it from its sheet in Plugins',
+    };
+  }
+  if (who.kind === 'unknown') {
+    return { state: 'none', text: `missions: NOT allowed — ${who.spec} is not an active superadmin of this instance` };
+  }
+  try {
+    grants.grantPluginPolicyScope(result.manifest, { kind: 'missions:spawn' });
+  } catch (err) {
+    return { state: 'none', text: `missions: NOT allowed — ${err.message}` };
+  }
+  if (who.kind === 'named') approvers.recordPluginSpawnApprover(result.id, who.userId);
+  return {
+    state: 'approved',
+    ...(who.kind === 'named' ? { approver: who.email } : {}),
+    text: `missions: allowed (pluginPolicy.spawn.approved), ${quota}`
+      + (who.kind === 'named' ? `, on the subscription of ${who.email}` : '')
+      + '. A daemon already running applies it after its restart; allowing it from its sheet in Plugins applies it at once',
+  };
+}
+
 async function cmdPlugin(argv) {
   const [sub, ...rest] = argv;
   const json = rest.includes('--json') || argv.includes('--json');
@@ -5097,9 +5227,11 @@ async function cmdPlugin(argv) {
     }
 
     case 'add': {
+      // Taken out first: its value would otherwise read as the spec.
+      const approverSpec = takeFlag(rest, 'approver');
       const spec = rest.find((a) => !a.startsWith('--'));
       if (!spec) {
-        process.stderr.write('usage: timon plugin add <spec> [--yes]\n');
+        process.stderr.write('usage: timon plugin add <spec> [--yes] [--approve-spawn [--approver <email>]]\n');
         process.exit(64);
       }
       // npm cannot install a .zip: it is extracted into the plugins folder
@@ -5179,10 +5311,12 @@ async function cmdPlugin(argv) {
           return;
         }
       }
+      const spawnLine = await approvePluginSpawn(result, rest, approverSpec);
       if (json) {
-        process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+        process.stdout.write(JSON.stringify({ ...result, spawn: spawnLine }, null, 2) + '\n');
         return;
       }
+      if (spawnLine) process.stdout.write(`${spawnLine.text}\n`);
       // Held back by the licence whatever its signature: said instead of
       // "loads within the second". The guard covers a `dist/` built before
       // the lock, which the repository's CLI can run until the next rebuild.
@@ -5244,7 +5378,7 @@ async function cmdPlugin(argv) {
         process.stderr.write('usage: timon plugin remove <id>\n');
         process.exit(64);
       }
-      const { pkg, children, agents, automations, webhooks, httpHosts, secretGrants, spawnApprovals, kanbanProjects, connections, connectionsFailed } = await mod.removePlugin(id);
+      const { pkg, children, agents, automations, webhooks, httpHosts, secretGrants, spawnApprovals, kanbanProjects, connections, connectionsFailed, mcpServers } = await mod.removePlugin(id);
       process.stdout.write(`${pkg} uninstalled (data and settings kept)\n`);
       // Not kept, unlike settings: a package republished under the same id must not inherit them.
       if (webhooks?.length) process.stdout.write(`webhook secrets deleted: ${webhooks.join(', ')} (a reinstall needs new ones)\n`);
@@ -5257,6 +5391,7 @@ async function cmdPlugin(argv) {
       if (kanbanProjects?.length) process.stdout.write(`Kanban projects no longer readable: ${kanbanProjects.join(', ')} (pluginPolicy.kanban.projects; a reinstall must be granted them again)\n`);
       // Same reason: an approved connection opens its address to whoever holds the id.
       if (connections?.length) process.stdout.write(`user connections sent back to approval, their keys deleted: ${connections.join(', ')} (after a reinstall: approve them again, their owners re-enter their keys)\n`);
+      if (mcpServers?.length) process.stdout.write(`consented MCP servers detached and removed: ${mcpServers.join(', ')}\n`);
       // The package is gone, so this command cannot be run again to finish the job.
       if (connectionsFailed?.length) {
         process.stderr.write(`user connections NOT sent back to approval, they may still be approved: ${connectionsFailed.join('; ')}\nAn administrator should revoke or delete them in Settings > Secrets > Connections before a package is installed under this id.\n`);

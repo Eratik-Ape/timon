@@ -852,6 +852,8 @@ export type RemoveResult = {
   connections: string[];
   /** `<plugin id>: <reason>` when its connections could not be reached: they may still be approved. */
   connectionsFailed: string[];
+  /** Ids of the MCP servers a person attached on its requests (`mcp:attach`), now detached and deleted. */
+  mcpServers: string[];
 };
 
 /** `timon plugin remove <id>`. The data folder and the `plugin_kv` keys
@@ -906,10 +908,16 @@ async function removePluginAdmitted(
   const forgetGrants = (id: string) => { for (const name of revokePluginSecretGrants(id)) secretGrants.push(`${id}/${name}`); };
   const spawnApprovals: string[] = [];
   const kanbanProjects: string[] = [];
+  const mcpServers: string[] = [];
   const forgetPolicy = async (id: string) => {
     const { spawn, projects } = forgetPluginPolicyGrants(id, configFile);
     if (spawn) spawnApprovals.push(id);
     for (const project of projects) kanbanProjects.push(`${id}/${project}`);
+    // Loaded here only: the module reaches the MCP store and the agents' configs.
+    const { closePluginMcpAttachRequests, mcpAttachCardsSettled, withdrawPluginMcpConsents } = await import('./mcp-attach.js');
+    closePluginMcpAttachRequests(id);
+    mcpServers.push(...withdrawPluginMcpConsents(id));
+    await mcpAttachCardsSettled();
     await closePluginSpawnCards(id);
     await closePluginLaunchCard(id);
   };
@@ -955,7 +963,7 @@ async function removePluginAdmitted(
     await forgetPolicy(manifest.id);
   }
   return {
-    pkg, children, webhooks, httpHosts, secretGrants, spawnApprovals, kanbanProjects, connections, connectionsFailed,
+    pkg, children, webhooks, httpHosts, secretGrants, spawnApprovals, kanbanProjects, connections, connectionsFailed, mcpServers,
     agents: manifest ? agentsCreatedBy(pluginAgentOrigin(manifest.id)) : [],
     automations: manifest ? disablePluginAutomations(manifest.id) : { routines: [], triggers: [], pipelines: [] },
   };

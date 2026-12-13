@@ -20,7 +20,10 @@
       "cut": "Couper",
       "copy": "Copier",
       "paste": "Coller",
-      "selectAll": "Tout sélectionner"
+      "selectAll": "Tout sélectionner",
+      "openLink": "Ouvrir dans le navigateur",
+      "openLinkInTimon": "Ouvrir dans le navigateur de Timon",
+      "copyLink": "Copier le lien"
     },
     "tray": {
       "iconMissing": "L’icône de la zone de notification n’a pas pu être chargée.",

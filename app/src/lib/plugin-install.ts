@@ -11,6 +11,7 @@
 import { t } from '@/lib/i18n';
 import { pathsToAuthorize, type ProviderBinary } from '@/lib/providers';
 import { settingsPath } from '@/lib/settings-path';
+import type { SpawnApproval } from '@/lib/plugin-spawn';
 
 export type InstallSignature =
   | { state: 'signed'; keyId: string }
@@ -84,6 +85,12 @@ export type PluginPreview = {
   replaces?: string | null;
   /** This signed package updates an unsigned copy of itself: data, settings and grants kept. Absent from older daemons. */
   updatesUnsigned?: boolean;
+  /**
+   * The manifest declares `missions:spawn`: where the plugin stands and the quota
+   * every plugin shares (`lib/plugin-spawn.ts`). `null`: it does not declare it;
+   * absent from older daemons.
+   */
+  spawn?: SpawnApproval | null;
   installable: boolean;
   blocked: 'manifest' | 'tampered' | 'node-engine' | null;
 };
@@ -184,6 +191,8 @@ export type InstallOutcome = {
   authorizeExecChildren?: ChildExecOutcome[] | null;
   /** Child by child, what became of the secrets and hosts consented to. `null` or absent without `vaultChildren`. */
   vaultChildren?: ChildVaultOutcome[] | null;
+  /** The click allowed it to start missions. Absent from older daemons. */
+  spawnApproved?: boolean;
 };
 
 /**
@@ -312,8 +321,11 @@ export function stageUpload(file: Blob): Promise<PluginPreview> {
  * `execChildren`: the same paths for the providers a bundle brings, only those ticked.
  * `vaultChildren`: the named lines of each child a bundle brings, every one as shown;
  * omitted when no child names anything, so nothing is granted to any child.
+ * `approveSpawn`: the "Start missions" box was ticked; sent only then.
  */
-export function confirmInstall(token: string, authorizeExec?: string[], vault?: VaultConsent, execChildren?: ChildExecConsent[], vaultChildren?: ChildVaultConsent[]): Promise<InstallOutcome> {
+export function confirmInstall(
+  token: string, authorizeExec?: string[], vault?: VaultConsent, execChildren?: ChildExecConsent[], vaultChildren?: ChildVaultConsent[], approveSpawn?: boolean,
+): Promise<InstallOutcome> {
   return request('POST', '/confirm', {
     token,
     confirm: true,
@@ -321,6 +333,7 @@ export function confirmInstall(token: string, authorizeExec?: string[], vault?: 
     ...(vault ? { vault } : {}),
     ...(execChildren?.length ? { authorizeExecChildren: execChildren } : {}),
     ...(vaultChildren?.length ? { vaultChildren } : {}),
+    ...(approveSpawn ? { approveSpawn: true } : {}),
   });
 }
 

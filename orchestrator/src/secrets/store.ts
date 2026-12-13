@@ -122,10 +122,12 @@ export function resetRotationCheck(): void {
 export const PLUGIN_SETTING_KV_PREFIX = '@settings/';
 /** Secrets a user deposited for a plugin connection (`plugins/user-connections.ts`). */
 export const PLUGIN_CONNECTION_KV_PREFIX = '@connections/';
+/** A plugin's own secrets (`ctx.storage.secrets`, API 31): a token it received, sealed like a setting. */
+export const PLUGIN_OWN_SECRET_KV_PREFIX = '@secrets/';
 
 /** Every sealed `plugin_kv` row a rotation must carry to the new key. */
 function sealedPluginKv(): { plugin_id: string; key: string; value: string }[] {
-  return [PLUGIN_SETTING_KV_PREFIX, PLUGIN_CONNECTION_KV_PREFIX].flatMap((prefix) => dbApi.pluginKvListSealed(ENVELOPE_PREFIX, prefix));
+  return [PLUGIN_SETTING_KV_PREFIX, PLUGIN_CONNECTION_KV_PREFIX, PLUGIN_OWN_SECRET_KV_PREFIX].flatMap((prefix) => dbApi.pluginKvListSealed(ENVELOPE_PREFIX, prefix));
 }
 
 export function pluginKvIdentity(pluginId: string, kvKey: string): SecretIdentity {

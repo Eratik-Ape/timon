@@ -384,6 +384,19 @@
       "uploadArchive": "从此电脑上传压缩包…",
       "hintRemote": "可以在此窗口所连接的设备上选择插件文件夹或 .tgz、.zip 压缩包，也可以从此电脑上传压缩包。安装前会显示插件详情。"
     },
+    "spawn": {
+      "title": "启动任务会话",
+      "lead": "它启动的每个任务会话都会消耗本机的 AI 订阅。",
+      "quota": "每 {minutes} 分钟最多 {max, plural, other {# 个}}任务会话（所有插件共用的上限）。",
+      "allow": "允许它启动任务会话",
+      "allowHint": "不勾选时，它的第一个任务会话会被拒绝，并弹出卡片询问你。之后可在它的详情页中允许。",
+      "state": {
+        "approved": "已允许启动任务会话",
+        "signed": "由发布者签名允许",
+        "denied": "已在 timon.config.json 中拒绝 (pluginPolicy.spawn.denied)",
+        "none": "未允许：它的任务会话会被拒绝"
+      }
+    },
     "team": {
       "unsigned": "未签名",
       "unsignedNote": "此包未签名：作者未经验证。它不包含代码；安装前请阅读各智能体的文本。",

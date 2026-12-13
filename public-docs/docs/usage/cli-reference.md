@@ -258,6 +258,9 @@ Projects (agent roles per project):
   timon project card-timeout <slug> [--minutes N | --reset]
                                              the delay before an autonomous mission's Allow / Deny card of
                                              the project is auto-denied (0 = never; --reset = global setting)
+  timon project usage <slug> [--since 7d] [--json]
+                                             tokens the project's missions consumed over the period, per
+                                             backend and account (input, output, cache apart); default 7d
   timon project create <slug> [--name TEXT] [--cwd PATH] [--workspace NAME] [--create-workspace]
                        [--color #RRGGBB] [--icon TEXT] [--speech TEXT] [--kind TEXT] [--status TEXT]
                                              registers a project; the cwd must already exist on the host
@@ -496,7 +499,10 @@ Resources (anti-saturation guard for the machine):
 
 Third-party plugins (hot-loaded, no daemon restart):
   timon plugin list [--json]                 installed, version, enabled, refused
-  timon plugin add <spec> [--yes]            npm install (name, .tgz, .zip or dir)
+  timon plugin add <spec> [--yes] [--approve-spawn [--approver <email>]]
+                                             npm install (name, .tgz, .zip or dir); --approve-spawn allows
+                                             it to start missions (never implied by --yes), on the
+                                             subscription of the only superadmin or of --approver's
   timon plugin remove <id>                   npm uninstall (data kept)
   timon plugin enable <id> | disable <id>    toggles in timon.config.json
   timon plugin check <dir> [--json] [--strict] [--deny <word>]…
@@ -973,7 +979,7 @@ usage: timon workspace list [--json]
 ### timon project …
 
 ```text
-usage: timon project <list|roles|set-role|get-integration|set-integration|card-timeout|create|update|demo> …
+usage: timon project <list|roles|set-role|get-integration|set-integration|card-timeout|usage|create|update|demo> …
 ```
 
 ### timon msg send to_agent payload...
@@ -1275,10 +1281,10 @@ usage: timon setup <avatar|soul|team --coder NAME --reviewer NAME|tim --name NAM
 usage: timon backup <enable|status> [--json]
 ```
 
-### timon plugin add spec [--yes]
+### timon plugin add spec [--yes] [--approve-spawn [--approver email]]
 
 ```text
-usage: timon plugin add <spec> [--yes]
+usage: timon plugin add <spec> [--yes] [--approve-spawn [--approver <email>]]
 ```
 
 ### timon plugin remove id

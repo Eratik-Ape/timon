@@ -3,7 +3,7 @@ import { ZodError } from 'zod';
 import { dbApi } from '../../db.js';
 import { listAgents } from '../../agent.js';
 import { readRoles } from '../../projects.js';
-import { previewTaskRouting, resolveTaskLlm } from '../../dispatcher.js';
+import { previewTaskRouting, resolveTaskLlm, type TaskLlmCache } from '../../dispatcher.js';
 import { activeProfiles, installedProfiles, inactiveProfiles, registeredBackendOwners } from '../../backends/registry.js';
 import { saveBackendOverlay } from '../../backends/overlays.js';
 import { modelPreferences, mergeModelPreferences } from '../../backends/model-preferences.js';
@@ -21,20 +21,44 @@ type FileView = {
 };
 type FileListing = { backends: FileView[]; protocols: unknown[] };
 
-function references(id: string, req: Request) {
+type Usages = {
+  agents: { id: string; label: string }[];
+  routines: { id: string; label: string; enabled: boolean }[];
+  tasks: { id: string; label: string }[];
+};
+
+/**
+ * What uses each backend, read once per request. Resolving a pending task's
+ * backend reads its agent, its project's roles and its series from disk: done
+ * once per backend, a list of a dozen backends repeated every read a dozen
+ * times, and each save on a provider page waited seconds for it.
+ */
+function usageIndex(req: Request): (id: string) => Usages {
+  const index = new Map<string, Usages>();
+  const entry = (id: string): Usages => {
+    let usages = index.get(id);
+    if (!usages) { usages = { agents: [], routines: [], tasks: [] }; index.set(id, usages); }
+    return usages;
+  };
   const agents = listAgents();
   const byName = new Map(agents.map((agent) => [agent.name, agent]));
-  return {
-    agents: agents.filter((agent) => agent.backend === id).map((agent) => ({ id: agent.name, label: agent.name })),
-    routines: dbApi.listRoutines().filter((routine) => {
-      const agent = byName.get(routine.agent_name);
-      const project = routine.project ?? agent?.project;
-      const role = project ? readRoles(project)[routine.task_type] : undefined;
-      return (role?.backend ?? agent?.backend) === id;
-    }).map((routine) => ({ id: routine.id, label: routine.name, enabled: !!routine.enabled })),
-    tasks: scopedDb(viewerFromRequest(req)).listTasks('PENDING').filter((task) => resolveTaskLlm(task, undefined, previewTaskRouting(task).agent).backend === id || task.fallback_backend_override === id)
-      .map((task) => ({ id: task.id, label: task.title })),
-  };
+  for (const agent of agents) if (agent.backend) entry(agent.backend).agents.push({ id: agent.name, label: agent.name });
+  const roles = new Map<string, ReturnType<typeof readRoles>>();
+  for (const routine of dbApi.listRoutines()) {
+    const agent = byName.get(routine.agent_name);
+    const project = routine.project ?? agent?.project;
+    if (project && !roles.has(project)) roles.set(project, readRoles(project));
+    const backend = (project ? roles.get(project)?.[routine.task_type] : undefined)?.backend ?? agent?.backend;
+    if (backend) entry(backend).routines.push({ id: routine.id, label: routine.name, enabled: !!routine.enabled });
+  }
+  const cache: TaskLlmCache = { cfg: new Map(), roles: new Map(), series: new Map(), modelBackend: new Map() };
+  for (const task of scopedDb(viewerFromRequest(req)).listTasks('PENDING')) {
+    const backend = resolveTaskLlm(task, cache, previewTaskRouting(task).agent).backend;
+    const row = { id: task.id, label: task.title };
+    entry(backend).tasks.push(row);
+    if (task.fallback_backend_override && task.fallback_backend_override !== backend) entry(task.fallback_backend_override).tasks.push(row);
+  }
+  return (id) => index.get(id) ?? { agents: [], routines: [], tasks: [] };
 }
 
 export function registerManagedBackendRoutes(router: Router, files: () => FileListing, updateCustom: RequestHandler): void {
@@ -78,9 +102,10 @@ export function registerManagedBackendRoutes(router: Router, files: () => FileLi
         warnings: [], protocol: null, baseUrl: null, file: null, hasVaultKey: false,
       };
     });
+    const usagesOf = usageIndex(req);
     const backends = [...bundled, ...custom.backends.map((entry, index) => ({
       ...entry, origin: 'file', rank: typeof entry.rank === 'number' ? entry.rank : bundled.length + index,
-    }))].map((entry) => ({ ...entry, usages: references(entry.id, req) }));
+    }))].map((entry) => ({ ...entry, usages: usagesOf(entry.id) }));
     return { backends: backends.sort((a, b) => a.rank - b.rank), protocols: custom.protocols };
   };
 

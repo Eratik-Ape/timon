@@ -82,6 +82,8 @@ export function PluginsClient(): React.ReactElement {
   });
   const [type, setType] = useState<TypeTab>(() => parseType(params.get('t')));
   const [query, setQuery] = useState(() => params.get('q') ?? '');
+  // A card that links here names one plugin (`notificationHref`, a plugin's mission card): its sheet opens.
+  const sheet = params.get('plugin');
 
   /**
    * `strict` is for the toggle, and only for it. The boot and SSE paths have
@@ -290,6 +292,7 @@ export function PluginsClient(): React.ReactElement {
                 plugin={catalog.find((c) => c.id === plugin.id) ?? toCardData(plugin)}
                 catalog={catalog}
                 busyId={busy}
+                openSheet={plugin.id === sheet}
                 onToggle={fixed ? undefined : (id, enabled) => void toggle(id, enabled)}
               />
             </PluginBoundary>

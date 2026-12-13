@@ -18,7 +18,7 @@ export function daemonUserConnectionHost(): UserConnectionHost {
     },
     deleteSecret: (pluginId, key) => dbApi.pluginKvDelete(pluginId, key),
     allowlisted(pluginId, url) {
-      try { assertFetchAllowed(pluginId, url); return true; } catch { return false; }
+      try { assertFetchAllowed(pluginId, url, { requestOnRefusal: false }); return true; } catch { return false; }
     },
   };
 }

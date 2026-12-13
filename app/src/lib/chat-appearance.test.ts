@@ -39,6 +39,7 @@ test('an explicit choice survives the read, field by field', () => {
     showContext: false,
     showInputBorder: false,
     focusMode: true,
+    showTitle: false,
     enterWhileWorking: 'queue',
   };
   assert.deepEqual(readAppearance(stored), stored);
@@ -55,6 +56,13 @@ test('focus mode is a layer over the collapse, not a write into it', () => {
   assert.equal(focused.focusMode, true);
   assert.deepEqual(toggleAppearance(focused, 'focusMode'), CHAT_APPEARANCE_DEFAULTS);
   assert.equal(readAppearance({ focusMode: true }).focusMode, true);
+});
+
+test('the conversation title shows by default and can be hidden', () => {
+  assert.equal(CHAT_APPEARANCE_DEFAULTS.showTitle, true);
+  assert.equal(readAppearance({}).showTitle, true);
+  assert.equal(readAppearance({ showTitle: false }).showTitle, false);
+  assert.equal(toggleAppearance(CHAT_APPEARANCE_DEFAULTS, 'showTitle').showTitle, false);
 });
 
 test('the tool-call mode is set, never toggled', () => {

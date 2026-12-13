@@ -25,6 +25,8 @@ import {
   visibleNotificationTypes,
 } from '@/lib/notification-prefs';
 import { systemNotificationText, type SystemNotificationPresentation } from '@/lib/system-notifications';
+import { PluginPermissionNotificationAction } from '@/components/plugin-permissions/notification-action';
+import type { PluginPermissionTarget } from '@/lib/plugin-permission-requests';
 
 /**
  * The short list of recent notifications, shared by the bell's dropdown and
@@ -181,6 +183,7 @@ export function NotificationFeed({
   actionOnly = false,
   onRead,
   onNavigate,
+  onPermissionReview,
   className,
 }: {
   items: FeedNotification[];
@@ -190,6 +193,7 @@ export function NotificationFeed({
   onRead: (id: string) => void;
   /** Called when a row's link is followed (the dropdown closes itself). */
   onNavigate?: () => void;
+  onPermissionReview?: (target: PluginPermissionTarget) => void;
   className?: string;
 }) {
   const { identityOf } = useAgentIdentities();
@@ -250,17 +254,18 @@ export function NotificationFeed({
             ) : (
               <NotificationIconBadge n={n} urgent={n.urgent === 1} className="mt-0.5" />
             )}
-            {href ? (
-              <ChatLink
-                href={href}
-                onClick={onNavigate}
-                className="min-w-0 flex-1 rounded-sm outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {text}
-              </ChatLink>
-            ) : (
-              <div className="min-w-0 flex-1">{text}</div>
-            )}
+            <div className="min-w-0 flex-1">
+              {href ? (
+                <ChatLink
+                  href={href}
+                  onClick={onNavigate}
+                  className="block rounded-sm outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {text}
+                </ChatLink>
+              ) : text}
+              <PluginPermissionNotificationAction notification={n} onReview={onPermissionReview} />
+            </div>
             {/* Always visible, not revealed on hover: a phone has no hover. */}
             <CopyNotificationButton notification={display} className="size-7" />
             <button

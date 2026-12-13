@@ -35,12 +35,13 @@ test('the workspace\'s own list decides; a tag naming a workspace fills the gaps
 
 test('sections follow the workspaces\' order, the unsorted projects last, sleeping projects folded', () => {
   const groups = [g('shop', 1), g('old-shop', 90), g('loose', 2), g('art', 3), g('never', null)];
-  const { sections, resting } = buildProjectSections(groups, [ws('studio', ['shop', 'old-shop']), ws('lab', ['art', 'never'])], { now: NOW, searching: false });
-  assert.deepEqual(sections.map((s) => s.key), ['studio', 'lab', UNSORTED_SECTION]);
+  const { sections, resting, unsorted } = buildProjectSections(groups, [ws('studio', ['shop', 'old-shop']), ws('lab', ['art', 'never'])], { now: NOW, searching: false });
+  assert.deepEqual(sections.map((s) => s.key), ['studio', 'lab']);
   assert.deepEqual(slugs(sections[0]!.awake), ['shop']);
   assert.deepEqual(slugs(sections[0]!.sleeping), ['old-shop']);
   assert.deepEqual(slugs(sections[1]!.sleeping), ['never']);
-  assert.equal(sections[2]!.workspace, null);
+  assert.equal(unsorted?.key, UNSORTED_SECTION);
+  assert.equal(unsorted?.workspace, null);
   assert.deepEqual(resting, []);
 });
 
@@ -95,4 +96,15 @@ test('stored choices that do not read are no choices', () => {
   assert.deepEqual(parseFoldChoices('not json'), {});
   assert.deepEqual(parseFoldChoices('[true]'), {});
   assert.deepEqual(parseFoldChoices('{"a":true,"b":"yes","c":false}'), { a: true, c: false });
+});
+
+test('the unsorted projects come after the resting workspaces in the bar, whatever the workspaces hold', () => {
+  const laid = buildProjectSections(
+    [g('shop', 1), g('archive', 120), g('loose', 2)],
+    [ws('studio', ['shop']), ws('attic', ['archive'])],
+    { now: NOW, searching: false },
+  );
+  assert.deepEqual(laid.resting.map((s) => s.key), ['attic']);
+  assert.equal(laid.unsorted?.key, UNSORTED_SECTION);
+  assert.equal(buildProjectSections([g('shop', 1)], [ws('studio', ['shop'])], { now: NOW, searching: false }).unsorted, null);
 });

@@ -41,8 +41,17 @@ export function ChatIsland(): ReactElement {
   // from the chat itself and must not remount it.
   const [start, setStart] = useState<Start | null>(() => (missionId || fresh ? { agent, missionId, fresh, nonce: 0 } : null));
   const nonce = useRef(0);
+  // The conversation's title, reported by the thread; it follows renames live.
+  const [conversationTitle, setConversationTitle] = useState('');
 
-  useEffect(() => { setTitle(agent ? t('islands.chat.titleOf', { agent }) : null); }, [agent, setTitle]);
+  useEffect(() => {
+    if (!agent) { setTitle(null); return; }
+    setTitle(conversationTitle
+      ? t('islands.chat.titleNamed', { agent, title: conversationTitle })
+      : t('islands.chat.titleOf', { agent }));
+  }, [agent, conversationTitle, setTitle]);
+  // No thread, no title: the picker shows the agent alone.
+  useEffect(() => { if (!start) setConversationTitle(''); }, [start]);
 
   // The params said "no mission" again (the tab was reset elsewhere): back to the picker.
   useEffect(() => {
@@ -87,6 +96,7 @@ export function ChatIsland(): ReactElement {
         forcedMission={start.missionId ?? undefined}
         initialFresh={start.fresh}
         inIsland
+        onTitleChange={setConversationTitle}
         primary={primary}
         focused={focused}
         onConversationShown={(id, owner) => {

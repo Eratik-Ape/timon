@@ -2264,6 +2264,7 @@
       "title": "Wygląd czatu",
       "flatBubbles": "Płaskie dymki (bez obramowania)",
       "flatInput": "Płaskie pole wpisywania (bez obramowania)",
+      "showTitle": "Tytuł rozmowy",
       "toolCalls": "Wywołania narzędzi",
       "enterWhileWorking": "Enter, gdy agent pracuje",
       "enterWhileWorkingMode": {

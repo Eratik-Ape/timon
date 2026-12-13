@@ -94,6 +94,8 @@ import { closePluginSecretCards } from './secrets/plugins.js';
 import { attachBundledReconciler, createBundledReconciler } from './kernel/bundled-reload.js';
 import { PluginLoader } from './plugins/loader.js';
 import { closePluginSpawnCards, narrowLivePluginGrants } from './plugins/policy.js';
+import { sweepPluginSpawnApprovers } from './plugins/spawn-approver.js';
+import { closePluginMcpAttachRequests } from './plugins/mcp-attach.js';
 import { narrowLiveDeveloperMode } from './plugins/install.js';
 import { settlePluginPackage } from './plugins/package-binding.js';
 import { closePluginLaunchCard } from './backends/launch-card.js';
@@ -255,12 +257,19 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
       onFailure: (id, message) => notifyPluginFailure(id, message),
       // `timon plugin remove` edits the file from another process (TODO #663),
       // and so does an operator who closes developer mode by hand.
-      beforePass: () => { narrowLivePluginGrants(); narrowLiveDeveloperMode(); },
+      beforePass: () => {
+        narrowLivePluginGrants();
+        // An approval gone from the file takes its approver along: a later one never inherits it.
+        // The file, not the live copy: a CLI approval waits there for the restart, its approver with it.
+        sweepPluginSpawnApprovers();
+        narrowLiveDeveloperMode();
+      },
       // A package gone without `timon plugin remove` leaves its grants behind (TODO #671).
       settlePackage: (id, pkg) => { settlePluginPackage(id, pkg); },
       // The remover already closed them in the database; only the daemon can
       // close them on the devices and forget what it carded (TODO #661, #663).
       onRemoved: (id) => {
+        closePluginMcpAttachRequests(id);
         void closePluginSecretCards(id);
         void closePluginSpawnCards(id);
         void closePluginLaunchCard(id);

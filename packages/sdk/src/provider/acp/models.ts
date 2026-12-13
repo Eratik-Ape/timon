@@ -38,10 +38,10 @@
 import type { AcpConversation } from './conversation-transport.js';
 import type { DiscoveredModel } from '../types.js';
 import type { AcpSignIn } from './auth.js';
-/** Most ids handed to the catalogue. One agent listed 83; a menu that long is
- *  not one anybody chooses from, and an agent that lists thousands must not
- *  fill the catalogue. Ids the profile itself names are never cut. */
-export declare const MAX_DISCOVERED_MODELS = 60;
+/** Most ids handed to the catalogue: a guard against an absurd list, not a
+ *  menu size (an agent listed 83, and the picker has a search field). A cut is
+ *  logged. Ids the profile itself names are never cut. */
+export declare const MAX_DISCOVERED_MODELS = 1000;
 export type AcpProbeOptions = {
     /**
      * Opens the agent in ACP mode, through the daemon: `() => ctx.provider.binary.converse(name, args, { env })`.

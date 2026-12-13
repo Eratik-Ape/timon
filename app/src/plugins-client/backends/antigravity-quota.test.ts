@@ -72,6 +72,7 @@ test('the page of the backend that reports a quota shows the gauge switch, marke
       return Response.json({ id: 'provider-acp', settings: [
         { key: 'quotaGauge', type: 'boolean', label: 'Quota gauge', default: true, value: true, configured: false },
         { key: 'systemKeychain', type: 'boolean', label: 'System keychain', default: false, configured: false },
+        { key: 'skipPermissions', type: 'boolean', label: 'Skip permissions', default: false, configured: false },
       ] });
     }
     if (url === '/api/ui/backends/manage') return Response.json({ backends: [], protocols: [] });
@@ -143,6 +144,16 @@ test('the page of the backend that reports a quota shows the gauge switch, marke
     assert.deepEqual(sent[1], { method: 'PUT', url: '/api/ui/plugins/provider-acp/settings', body: { key: 'systemKeychain', value: true } });
     await until(() => keychain()?.getAttribute('data-antigravity-keychain') === 'on', 'the keychain row to read on');
     assert.match(keychain()!.textContent ?? '', /^.*On: Antigravity missions/);
+
+    // Bypass approvals: off by default, its status warns of the risk, on at the person's switch.
+    const skip = () => document.querySelector('[data-antigravity-skip]');
+    assert.equal(skip()!.getAttribute('data-antigravity-skip'), 'off');
+    assert.match(skip()!.textContent ?? '', /at your own risk/);
+    const skipSwitch = skip()!.querySelector('button[role="switch"]') as HTMLButtonElement;
+    await React.act(async () => { skipSwitch.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); });
+    await until(() => sent.length === 3, 'the approvals switch to save its setting');
+    assert.deepEqual(sent[2], { method: 'PUT', url: '/api/ui/plugins/provider-acp/settings', body: { key: 'skipPermissions', value: true } });
+    await until(() => skip()?.getAttribute('data-antigravity-skip') === 'on', 'the approvals row to read on');
 
     await show('provider-acp.hermes');
     await until(() => document.querySelector('[data-provider-section="models"]') !== null, 'the Hermes page');

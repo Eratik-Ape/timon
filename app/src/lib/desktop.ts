@@ -137,6 +137,8 @@ declare global {
         attach: (input: { profileId: string; viewToken: string; bounds: { x: number; y: number; width: number; height: number };
           conversation?: { agent: string; mission: string | null; fresh?: boolean }; locale?: string; scheme?: 'light' | 'dark' }) => Promise<unknown>;
         detach: () => Promise<unknown>;
+        /** A link the person chose "Open in Timon's browser" on (right-click menu); absent from an older desktop. */
+        onOpenUrl?: (listener: (url: string) => void) => () => void;
       };
     };
   }

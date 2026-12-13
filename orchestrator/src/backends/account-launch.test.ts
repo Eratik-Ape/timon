@@ -13,8 +13,13 @@ await import('../../tests/helpers/paid-license.js');
 
 const { dbApi } = await import('../db.js');
 const accounts = await import('./accounts.js');
-const { BackendAccountError, launchBackendName, launchForMission, missionAccountId, resolveLaunchBackend } =
-  await import('./account-launch.js');
+const {
+  BackendAccountError, accountInstanceRefusal, launchBackendName, launchForMission, missionAccountId, ownConnections, resolveLaunchBackend,
+} = await import('./account-launch.js');
+const { config, setConfig } = await import('../config/load.js');
+const { forgetPluginSpawnApprover, forgetPluginSpawnApproversNotIn, pluginSpawnApprover, recordPluginSpawnApprover } =
+  await import('../plugins/spawn-approver.js');
+const listInstance = (backend: string) => accounts.listBackendAccounts(backend).find((row) => row.owner_user_id === null);
 
 const user = (email: string, isSuperadmin = false) =>
   createTestAccount(dbApi, { email, name: email.split('@')[0]!, passwordHash: 'x', isSuperadmin });
@@ -97,7 +102,6 @@ test('an account that must sign in again is refused', () => {
 test('a mission without an owner runs on the instance account, never on a user\'s', () => {
   assert.deepEqual(resolveLaunchBackend('claude', null), { backend: 'claude', account: null, foreign: false });
   refusal(() => resolveLaunchBackend(`claude@${adaClaude.id}`, null), 'forbidden');
-  refusal(() => resolveLaunchBackend(`claude@${adaClaude.id}`, 'plugin:acme'), 'forbidden');
 
   const machine = accounts.createBackendAccount({ backend: 'claude', name: 'Machine', ownerUserId: null });
   for (const owner of [null, 'plugin:acme']) {
@@ -131,4 +135,116 @@ test('the host sign-in is frozen too: an account set up later does not move a ru
   refusal(() => launchForMission('mission-cron-2', 'codex', null), 'reauth');
   accounts.deleteBackendAccount(machine.id);
   refusal(() => launchForMission('mission-cron-2', 'codex', null), 'missing');
+});
+
+/* ── A plugin job runs on the subscription of the person who allowed it ── */
+
+const approve = (pluginId: string, approved: boolean) => {
+  const live = config();
+  const list = live.pluginPolicy.spawn.approved.filter((id) => id !== pluginId);
+  setConfig({ ...live, pluginPolicy: { ...live.pluginPolicy, spawn: { ...live.pluginPolicy.spawn, approved: approved ? [...list, pluginId] : list } } });
+};
+const message = (fn: () => unknown): string => {
+  try { fn(); } catch (err) { return (err as Error).message; }
+  return '';
+};
+
+test('a plugin job with no recorded approver runs on the single superadmin\'s rights', () => {
+  const launch = resolveLaunchBackend(`claude@${adaClaude.id}`, 'plugin:solo');
+  assert.equal(launch.backend, `claude@${adaClaude.id}`);
+  assert.equal(launch.foreign, true, 'a plugin owns no subscription: audited');
+  assert.equal(accountInstanceRefusal(`claude@${adaClaude.id}`, 'plugin:solo'), null);
+  assert.equal(resolveLaunchBackend('codex', 'plugin:solo').backend, 'codex', 'the host sign-in, as for the superadmin');
+});
+
+test('a plugin job runs on its recorded approver\'s accounts and grants, never on anyone else\'s', () => {
+  approve('acme', true);
+  recordPluginSpawnApprover('acme', ada.id);
+  try {
+    const own = resolveLaunchBackend(`claude@${adaClaude.id}`, 'plugin:acme');
+    assert.equal(own.backend, `claude@${adaClaude.id}`);
+    assert.equal(own.foreign, true);
+    refusal(() => resolveLaunchBackend(`claude@${bobClaude.id}`, 'plugin:acme'), 'forbidden');
+    assert.match(message(() => resolveLaunchBackend(`claude@${bobClaude.id}`, 'plugin:acme')),
+      /not assigned to the person who allowed this plugin to start missions/);
+    assert.match(String(accountInstanceRefusal(`claude@${bobClaude.id}`, 'plugin:acme')), /person who allowed this plugin/);
+
+    accounts.grantBackendAccount(bobClaude.id, ada.id, admin.id);
+    assert.equal(resolveLaunchBackend(`claude@${bobClaude.id}`, 'plugin:acme').backend, `claude@${bobClaude.id}`);
+    accounts.revokeBackendAccountGrant(bobClaude.id, ada.id);
+
+    const instance = listInstance('claude');
+    assert.ok(instance, 'an instance account was set up by an earlier test');
+    assert.equal(resolveLaunchBackend('claude', 'plugin:acme').backend, `claude@${instance.id}`,
+      'a bare backend keeps the instance account a plugin job ran on before');
+    assert.equal(resolveLaunchBackend('claude', 'plugin:acme').foreign, false);
+
+    const connections = ownConnections('claude', 'plugin:acme');
+    assert.ok(connections.includes(`claude@${adaClaude.id}`));
+    assert.ok(!connections.includes(`claude@${bobClaude.id}`), 'never another user\'s subscription, even for a quota fallback');
+  } finally {
+    forgetPluginSpawnApprover('acme');
+    approve('acme', false);
+  }
+});
+
+test('a recorded approver only counts while the approval stands', () => {
+  recordPluginSpawnApprover('stale', bob.id);
+  approve('stale', false);
+  assert.equal(pluginSpawnApprover('stale'), null);
+  // Falls to the single superadmin, who may use every account.
+  assert.equal(resolveLaunchBackend(`claude@${adaClaude.id}`, 'plugin:stale').backend, `claude@${adaClaude.id}`);
+  approve('stale', true);
+  forgetPluginSpawnApproversNotIn([]);
+  assert.equal(pluginSpawnApprover('stale'), null, 'the sweep drops a record whose approval went');
+  approve('stale', false);
+});
+
+test('a plugin job keeps its account from one turn to the next, and the use is audited under the plugin', () => {
+  approve('acme', true);
+  recordPluginSpawnApprover('acme', ada.id);
+  try {
+    const first = launchForMission('mission-plugin', `claude@${adaClaude.id}`, 'plugin:acme');
+    const second = launchForMission('mission-plugin', `claude@${adaClaude.id}`, 'plugin:acme');
+    assert.equal(second.backend, first.backend);
+    assert.equal(missionAccountId('mission-plugin'), adaClaude.id);
+    const rows = dbApi.listAuditLog().filter((row) => row.action === 'backend_account.use' && row.target.endsWith('mission:mission-plugin'));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.actor, 'plugin:acme');
+    assert.equal(rows[0]!.user_id, null);
+  } finally {
+    forgetPluginSpawnApprover('acme');
+    approve('acme', false);
+  }
+});
+
+test('an approver who no longer has an active account is not replaced by someone else', () => {
+  const gone = user('gone@example.com', true);
+  approve('orphan', true);
+  recordPluginSpawnApprover('orphan', gone.id);
+  dbApi.setUserStatus(gone.id, 'disabled');
+  try {
+    refusal(() => resolveLaunchBackend(`claude@${adaClaude.id}`, 'plugin:orphan'), 'forbidden');
+    assert.match(message(() => resolveLaunchBackend(`claude@${adaClaude.id}`, 'plugin:orphan')),
+      /no longer has an active account: allow the plugin again from its sheet in Plugins/);
+  } finally {
+    forgetPluginSpawnApprover('orphan');
+    approve('orphan', false);
+  }
+});
+
+// Last: a second superadmin changes the rule for every plugin without an approver.
+test('with several superadmins and no recorded approver, a plugin job is refused with what to do', () => {
+  user('admin2@example.com', true);
+  refusal(() => resolveLaunchBackend(`claude@${adaClaude.id}`, 'plugin:solo'), 'forbidden');
+  assert.match(message(() => resolveLaunchBackend(`claude@${adaClaude.id}`, 'plugin:solo')),
+    /cannot tell who that is: allow the plugin from its sheet in Plugins/);
+  assert.match(String(accountInstanceRefusal(`claude@${adaClaude.id}`, 'plugin:solo')), /allow the plugin from its sheet in Plugins/);
+
+  approve('acme', true);
+  recordPluginSpawnApprover('acme', admin.id);
+  assert.equal(resolveLaunchBackend(`claude@${adaClaude.id}`, 'plugin:acme').backend, `claude@${adaClaude.id}`,
+    'a recorded approver still names whose rights apply');
+  forgetPluginSpawnApprover('acme');
+  approve('acme', false);
 });

@@ -9154,6 +9154,20 @@ export const dbApi = {
     });
     return tx(id);
   },
+  /** The caller read the end state of child `childId` itself (`mission_wait`):
+   *  take its still-pending `mission_complete` return addressed to `toMission`
+   *  out of delivery, so it is neither re-injected nor counted by the wake
+   *  fallback. Returns how many were picked. */
+  pickMissionReturnRead(childId: string, toMission: string): number {
+    const rows = db.prepare(
+      `SELECT id FROM agent_messages
+        WHERE from_mission = ? AND to_mission = ? AND status = 'pending' AND kind = 'notification'
+          AND json_extract(payload, '$.kind') = 'mission_complete'`,
+    ).all(childId, toMission) as { id: string }[];
+    let n = 0;
+    for (const r of rows) if (dbApi.pickMessage(r.id)) n++;
+    return n;
+  },
   listMessagesForMission(missionId: string, limit = 100, viewer?: DbViewer | null): AgentMessageRow[] {
     const owner = ownerSql(viewer, 'agent_messages');
     const extra = owner.sql === '1=1' ? '' : ` AND ${owner.sql}`;

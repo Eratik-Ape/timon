@@ -126,8 +126,17 @@ export function notificationHref(n: Pick<NotificationRow, 'mission_id' | 'task_i
   const proposal = n.anchor ? FORGE_PROPOSAL_ANCHOR.exec(n.anchor) : null;
   if (proposal) return `/?forge-proposal=${encodeURIComponent(proposal[2]!)}&forge-project=${encodeURIComponent(proposal[1]!)}`;
   if (launch) return `/?settings=${encodeURIComponent('models/backends')}&provider=${encodeURIComponent(launch[1]!)}`;
+  const spawn = n.anchor ? PLUGIN_SPAWN_ANCHOR.exec(n.anchor) : null;
+  if (spawn) return `/plugins?plugin=${encodeURIComponent(spawn[1]!)}`;
   return null;
 }
+
+/**
+ * A plugin refused a mission, or past its quota (`plugin-spawn:<id>`,
+ * `plugins/policy.ts`): the card opens the plugin's sheet in the gallery, where
+ * a superadmin allows it to start missions from its rights (`policy-grants.ts`).
+ */
+const PLUGIN_SPAWN_ANCHOR = /^plugin-spawn:(.+)$/;
 
 /**
  * A new outbound host for a mission (`egress/service.ts`, TODO #590): the card

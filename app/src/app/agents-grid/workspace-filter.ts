@@ -4,8 +4,9 @@
  * without a screen.
  *
  * - "All" first, then every workspace in the workspaces' order (an empty one
- *   included: it can receive a dropped project), then "To sort" when some
- *   project has no workspace, then the resting workspaces, dimmed.
+ *   included: it can receive a dropped project), then the resting
+ *   workspaces, dimmed, then "To sort" when some project has no workspace:
+ *   always last, whatever the workspaces hold.
  * - The counts ignore the search and the band's filter: the bar says what
  *   each workspace holds, not what the current filter keeps of it.
  * - A choice that no longer names a workspace (deleted, renamed) falls back
@@ -36,6 +37,7 @@ export function workspaceBarEntries<G extends SectionMember>(all: ProjectSection
   return [
     ...all.sections.map((section) => entry(section, false)),
     ...all.resting.map((section) => entry(section, true)),
+    ...(all.unsorted ? [entry(all.unsorted, false)] : []),
   ];
 }
 
@@ -65,7 +67,7 @@ export function chosenSection<G extends SectionMember>(
   laid: ProjectSections<G>,
   choice: string,
 ): { section: ProjectSection<G>; resting: boolean } | null {
-  const awake = laid.sections.find((s) => s.key === choice);
+  const awake = [...laid.sections, ...(laid.unsorted ? [laid.unsorted] : [])].find((s) => s.key === choice);
   if (awake) return { section: awake, resting: false };
   const resting = laid.resting.find((s) => s.key === choice);
   return resting ? { section: resting, resting: true } : null;

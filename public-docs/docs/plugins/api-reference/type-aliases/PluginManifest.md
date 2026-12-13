@@ -138,6 +138,14 @@ API 22 — business events of other plugins listened to (`ctx.businessEvents.on`
 
 ***
 
+### mcpServers?
+
+> `optional` **mcpServers?**: [`PluginMcpServerDecl`](PluginMcpServerDecl.md)[]
+
+API 26 — remote MCP servers `ctx.permissions.request` may ask to attach to an agent. Requires `mcp:attach`.
+
+***
+
 ### migrations?
 
 > `optional` **migrations?**: `string`

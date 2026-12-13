@@ -374,6 +374,19 @@
       "uploadArchive": "Archiv von diesem Computer senden…",
       "hintRemote": "Ein Plugin-Ordner oder sein .tgz- oder .zip-Archiv auf dem Rechner, mit dem dieses Fenster verbunden ist, oder ein von diesem Computer gesendetes Archiv. Du siehst seine Details, bevor etwas installiert wird."
     },
+    "spawn": {
+      "title": "Missionen starten",
+      "lead": "Jede Mission, die es startet, verbraucht die KI-Abonnements dieses Rechners.",
+      "quota": "Höchstens {max, plural, one {# Mission} other {# Missionen}} pro {minutes} Min., das gemeinsame Limit aller Plugins.",
+      "allow": "Erlauben, Missionen zu starten",
+      "allowHint": "Ohne Häkchen wird seine erste Mission abgelehnt, und eine Karte fragt Sie. Sie können es später auf seiner Detailseite erlauben.",
+      "state": {
+        "approved": "Darf Missionen starten",
+        "signed": "Durch die Signatur seines Herausgebers erlaubt",
+        "denied": "In timon.config.json abgelehnt (pluginPolicy.spawn.denied)",
+        "none": "Nicht erlaubt: seine Missionen werden abgelehnt"
+      }
+    },
     "team": {
       "unsigned": "Unsigniert",
       "unsignedNote": "Dieses Paket ist nicht signiert: Sein Autor ist nicht verifiziert. Es enthält keinen Code; lies die Texte der Agenten, bevor du es installierst.",

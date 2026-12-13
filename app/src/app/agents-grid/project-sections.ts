@@ -51,6 +51,8 @@ export type ProjectSections<G extends SectionMember> = {
   sections: ProjectSection<G>[];
   /** Workspaces whose projects all sleep, in the workspaces' order: shown after `sections`, folded by default. */
   resting: ProjectSection<G>[];
+  /** The projects no workspace holds, `null` when there are none: always the last section on the page, whatever the workspaces hold. */
+  unsorted: ProjectSection<G> | null;
 };
 
 /** Where the view remembers which sections were folded or unfolded by hand. */
@@ -167,6 +169,6 @@ export function buildProjectSections<G extends SectionMember>(
     else sections.push(section);
   }
   const unsorted = split(UNSORTED_SECTION, null);
-  if (unsorted.awake.length + unsorted.sleeping.length > 0) sections.push(unsorted);
-  return { sections, resting };
+  const hasUnsorted = unsorted.awake.length + unsorted.sleeping.length > 0;
+  return { sections, resting, unsorted: hasUnsorted ? unsorted : null };
 }

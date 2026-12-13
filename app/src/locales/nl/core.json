@@ -2264,6 +2264,7 @@
       "title": "Weergave van de chat",
       "flatBubbles": "Platte ballonnen (geen rand)",
       "flatInput": "Plat invoerveld (geen rand)",
+      "showTitle": "Titel van het gesprek",
       "toolCalls": "Toolaanroepen",
       "enterWhileWorking": "Enter terwijl de agent werkt",
       "enterWhileWorkingMode": {

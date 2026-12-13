@@ -278,6 +278,41 @@ test('settings.get reseals a plaintext secret and returns the value', async () =
   await root.fiber.dispose();
 });
 
+test('storage.secrets seals a plugin\'s own secret, bound to the plugin and the name, out of kv\'s reach (API 31)', async () => {
+  const root = new Context();
+  const { ctx } = await pluginFiber(root);
+  const host = fakeHost();
+  const a = createPluginContext(ctx, { manifest: manifestOf('sealed-a', ['storage']), version: '1.0.0' }, host);
+  const b = createPluginContext(ctx, { manifest: manifestOf('sealed-b', ['storage']), version: '1.0.0' }, host);
+  const none = createPluginContext(ctx, { manifest: manifestOf('sealed-none', []), version: '1.0.0' }, host);
+
+  await a.storage.secrets.set('token', 'tsp_value-1234');
+  const stored = host.kv.get('sealed-a', '@secrets/token')!;
+  assert.ok(stored.startsWith('enc:1:'), 'sealed at rest');
+  assert.ok(!stored.includes('tsp_value-1234'));
+  assert.equal(await a.storage.secrets.get('token'), 'tsp_value-1234');
+  assert.equal(await b.storage.secrets.get('token'), undefined, 'another plugin reads nothing');
+  // A row copied under another plugin or name does not open: the seal names both.
+  host.kv.set('sealed-b', '@secrets/token', stored);
+  await assert.rejects(() => b.storage.secrets.get('token'));
+  host.kv.set('sealed-a', '@secrets/other', stored);
+  await assert.rejects(() => a.storage.secrets.get('other'));
+  host.kv.del('sealed-a', '@secrets/other');
+  // Free storage neither lists nor writes it.
+  assert.deepEqual(await a.storage.kv.list(), []);
+  await assert.rejects(() => a.storage.kv.set('@secrets/token', 'clear'), /reserved/);
+  await assert.rejects(() => a.storage.kv.get('@secrets/token'), /reserved/);
+  // Bounded names and values, with no value in the error.
+  await assert.rejects(() => a.storage.secrets.set('../x', 'v'), /secret name/);
+  await assert.rejects(() => a.storage.secrets.set('t', ''), (err: Error) => !err.message.includes('tsp_'));
+  await assert.rejects(() => a.storage.secrets.set('t', 'x'.repeat(8193)), /at most 8192/);
+  await a.storage.secrets.delete('token');
+  assert.equal(await a.storage.secrets.get('token'), undefined);
+  // The `storage` permission, like kv.
+  await assert.rejects(() => none.storage.secrets.get('token'), PluginPermissionError);
+  await root.fiber.dispose();
+});
+
 test('a mission spawned by a plugin always carries its channel', async () => {
   const root = new Context();
   const { ctx } = await pluginFiber(root);

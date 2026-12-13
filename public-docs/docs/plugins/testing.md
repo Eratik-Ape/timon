@@ -50,7 +50,7 @@ npm install --save-dev @timon-ai/sdk @timon-ai/provider-testing
 node --test test/
 ```
 
-Take the bench whose minor version matches your SDK: `0.28.x` of both describes API 28 ([Which version](overview.md#which-version)). The SDK is under the MIT licence. The bench is under AGPL-3.0 with the plugin exception: it stays in `devDependencies`, and your package's `files` leaves your tests and the bench out of what you ship ([Licences](overview.md#licences)).
+Take the bench whose minor version matches your SDK: `0.31.x` of both describes API 31 ([Which version](overview.md#which-version)). The SDK is under the MIT licence. The bench is under AGPL-3.0 with the plugin exception: it stays in `devDependencies`, and your package's `files` leaves your tests and the bench out of what you ship ([Licences](overview.md#licences)).
 
 ## Verify actual behaviour
 

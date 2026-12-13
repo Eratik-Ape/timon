@@ -182,12 +182,34 @@ test('a provider page edits its models and its own settings, each saved apart', 
   }
 });
 
-test('a hidden default hands its place to the first model still offered; Hide all keeps it for when one comes back', async () => {
+test('a hidden default hands its place to the first model still offered; Hide all leaves the default visible', async () => {
   const { withVisibility, withAllVisibility } = await import('./provider-models-section');
-  const list = { models: [{ slug: 'opus', label: 'Opus' }, { slug: 'haiku', label: 'Haiku' }], defaultModel: 'opus' };
-  assert.deepEqual(withVisibility(list, 'opus', true), { models: [{ slug: 'opus', label: 'Opus', hidden: true }, { slug: 'haiku', label: 'Haiku' }], defaultModel: 'haiku' });
+  const list = { models: [{ slug: 'opus', label: 'Opus' }, { slug: 'haiku', label: 'Haiku' }, { slug: 'sonnet', label: 'Sonnet' }], defaultModel: 'opus' };
+  assert.deepEqual(withVisibility(list, 'opus', true).defaultModel, 'haiku');
   assert.equal(withVisibility(list, 'haiku', true).defaultModel, 'opus');
-  assert.deepEqual(withAllVisibility(list, true).models.map((model) => model.hidden), [true, true]);
-  assert.equal(withAllVisibility(list, true).defaultModel, 'opus');
-  assert.equal(withAllVisibility({ ...list, defaultModel: null }, false).defaultModel, 'opus');
+
+  // The daemon refuses a hidden default: Hide all skips it and says so, instead of failing whole.
+  const all = withAllVisibility(list, true);
+  assert.deepEqual(all.next.models.map((model) => !!model.hidden), [false, true, true]);
+  assert.equal(all.next.defaultModel, 'opus');
+  assert.equal(all.keptDefault, 'opus');
+
+  // A search that shows the default: the others it shows are hidden, the rest left as they were.
+  const searched = withAllVisibility(list, true, new Set(['opus', 'haiku']));
+  assert.deepEqual(searched.next.models.map((model) => !!model.hidden), [false, true, false]);
+  assert.equal(searched.keptDefault, 'opus');
+
+  // A search that leaves the default out: everything it shows is hidden, nothing to say.
+  const without = withAllVisibility(list, true, new Set(['haiku', 'sonnet']));
+  assert.deepEqual(without.next.models.map((model) => !!model.hidden), [false, true, true]);
+  assert.equal(without.next.defaultModel, 'opus');
+  assert.equal(without.keptDefault, null);
+
+  // Show all touches only what the search shows, and gives a list without a default one.
+  const hidden = { models: list.models.map((model) => ({ ...model, hidden: true })), defaultModel: null };
+  assert.deepEqual(withAllVisibility(hidden, false, new Set(['sonnet'])).next, {
+    models: [{ slug: 'opus', label: 'Opus', hidden: true }, { slug: 'haiku', label: 'Haiku', hidden: true }, { slug: 'sonnet', label: 'Sonnet', hidden: false }],
+    defaultModel: 'sonnet',
+  });
+  assert.equal(withAllVisibility(hidden, false).keptDefault, null);
 });

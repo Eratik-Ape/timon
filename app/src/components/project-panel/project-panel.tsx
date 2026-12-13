@@ -41,6 +41,7 @@ import { WorkSection } from './overview-tab';
 import type { ProjectSection, ProjectSectionProps } from './project-tabs';
 import { EMPTY_FIELDS, ProjectCreateForm, ProjectFormSection, ProjectMark, workspaceOfTag } from './project-tab';
 import { SignalLines } from './signal-tab';
+import { UsageSection } from './usage-section';
 import { useProjectPanelData, type ProjectPanelData } from './use-project-panel-data';
 import { AgentsSection } from './work-tabs';
 
@@ -57,6 +58,7 @@ export const PROJECT_PANEL_SECTIONS: readonly ProjectSection[] = [
   { id: 'project', Panel: ProjectFormSection },
   { id: 'agents', Panel: AgentsSection },
   { id: 'work', Panel: WorkSection },
+  { id: 'usage', Panel: UsageSection },
   { id: 'git', label: () => t('projectPanel.section.git'), lines: (entry) => entry.pluginId === GIT_MODULE },
   { id: 'services', label: () => t('projectPanel.section.services'), lines: (entry) => entry.pluginId !== GIT_MODULE },
   { id: 'integrations', Panel: IntegrationsSection },

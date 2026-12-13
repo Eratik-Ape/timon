@@ -2,7 +2,7 @@
 
 /**
  * The workspace bar of the Projects view: "All", then every workspace with its
- * colour and its count, "To sort", then the resting workspaces, dimmed. A
+ * colour and its count (the resting workspaces, dimmed, then "To sort"). A
  * click shows only that workspace; the order and the counts come from
  * `workspace-filter.ts`.
  *

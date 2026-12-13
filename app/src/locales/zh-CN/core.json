@@ -2294,6 +2294,7 @@
       "title": "聊天外观",
       "flatBubbles": "无边框消息气泡",
       "flatInput": "无边框输入框",
+      "showTitle": "对话标题",
       "toolCalls": "工具调用",
       "enterWhileWorking": "智能体工作时按 Enter 的操作",
       "enterWhileWorkingMode": {

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { MenuItemConstructorOptions } from 'electron';
-import { contextMenuTemplate, type ContextMenuInput, type ContextMenuTarget } from './context-menu.js';
+import { contextMenuTemplate, type ContextMenuInput, type ContextMenuTarget, type LinkActions } from './context-menu.js';
 import { shellLocalesDir, useShellLocales } from './shell-i18n.js';
 
 useShellLocales(shellLocalesDir({ packaged: false, resourcesPath: 'unused', desktopRoot: join(fileURLToPath(new URL('.', import.meta.url)), '..') }));
@@ -14,7 +14,7 @@ const ALL_FLAGS = { canUndo: true, canRedo: true, canCut: true, canCopy: true, c
 function params(over: Partial<ContextMenuInput> = {}): ContextMenuInput {
   return {
     isEditable: true, editFlags: ALL_FLAGS, selectionText: '', misspelledWord: '', dictionarySuggestions: [],
-    formControlType: 'input-text', ...over,
+    formControlType: 'input-text', linkURL: '', ...over,
   };
 }
 
@@ -83,4 +83,50 @@ test('context menu: a misspelled word lists its suggestions first, at most five,
 test('context menu: the labels speak the interface language', () => {
   const { target } = recorder();
   assert.deepEqual(labels(contextMenuTemplate(params(), target, 'fr')), ['Couper', 'Copier', 'Coller', '-', 'Tout sélectionner']);
+});
+
+function linkRecorder(withTimon = true): { links: LinkActions; calls: string[] } {
+  const calls: string[] = [];
+  return {
+    calls,
+    links: {
+      openExternal: (url) => calls.push(`external:${url}`),
+      copyText: (text) => calls.push(`copy:${text}`),
+      ...(withTimon ? { openInTimonBrowser: (url: string) => calls.push(`timon:${url}`) } : {}),
+    },
+  };
+}
+const onPage = (over: Partial<ContextMenuInput>): ContextMenuInput => params({ isEditable: false, ...over });
+
+test('context menu: an http link offers the system browser, Timon\'s browser and the address', () => {
+  const { target } = recorder();
+  const { links, calls } = linkRecorder();
+  const items = contextMenuTemplate(onPage({ linkURL: 'http://localhost:4345/' }), target, 'en-US', links);
+  assert.deepEqual(labels(items), ['Open in browser', "Open in Timon's browser", 'Copy link']);
+  items.forEach((item) => click(item));
+  assert.deepEqual(calls, ['external:http://localhost:4345/', 'timon:http://localhost:4345/', 'copy:http://localhost:4345/']);
+});
+
+test('context menu: a mailto link can only be copied', () => {
+  const { target } = recorder();
+  const { links, calls } = linkRecorder();
+  const items = contextMenuTemplate(onPage({ linkURL: 'mailto:a@b.c' }), target, 'en-US', links);
+  assert.deepEqual(labels(items), ['Copy link']);
+  click(items[0]);
+  assert.deepEqual(calls, ['copy:mailto:a@b.c']);
+});
+
+test('context menu: a link with a selection keeps Copy below a separator', () => {
+  const { target, calls } = recorder();
+  const items = contextMenuTemplate(onPage({ linkURL: 'https://example.com/', selectionText: 'the demo' }), target, 'en-US', linkRecorder().links);
+  assert.deepEqual(labels(items), ['Open in browser', "Open in Timon's browser", 'Copy link', '-', 'Copy']);
+  click(items[4]);
+  assert.deepEqual(calls, ['copy']);
+});
+
+test('context menu: no link and no selection opens no menu; a window without Timon\'s browser omits that item', () => {
+  const { target } = recorder();
+  assert.deepEqual(contextMenuTemplate(onPage({}), target, 'en-US', linkRecorder().links), []);
+  const items = contextMenuTemplate(onPage({ linkURL: 'https://example.com/' }), target, 'en-US', linkRecorder(false).links);
+  assert.deepEqual(labels(items), ['Open in browser', 'Copy link']);
 });

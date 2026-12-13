@@ -2,7 +2,8 @@
 
 import { useEffect, useRef } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { BROWSER_PANEL_OPEN, BROWSER_PANEL_QUERY, BROWSER_PANEL_TOGGLE, publishBrowserPanelState } from '@/lib/browser-panel-bus';
+import { BROWSER_PANEL_OPEN, BROWSER_PANEL_QUERY, BROWSER_PANEL_TOGGLE, publishBrowserPanelState, requestBrowserNavigate } from '@/lib/browser-panel-bus';
+import { desktopBridge } from '@/lib/desktop';
 import { activateIslandTab, closeIslandTab, islandTabOf, openInIsland, useIslandBus } from '@/lib/island-bus';
 import type { IslandContent } from '@/lib/island-tree';
 
@@ -52,5 +53,12 @@ export function NativeBrowserPanel() {
     };
   }, []);
   useEffect(() => { publishBrowserPanelState(!!islandTab); }, [islandTab]);
+  // "Open in Timon's browser" on a link (the desktop's right-click menu). Away from a chat there is
+  // no agent whose browser to open: the link goes to the system browser, as a left click does.
+  useEffect(() => desktopBridge()?.browser?.onOpenUrl?.((url) => {
+    if (!tabRef.current && !contentRef.current) { window.open(url, '_blank', 'noopener'); return; }
+    requestBrowserNavigate(url);
+    window.dispatchEvent(new CustomEvent(BROWSER_PANEL_OPEN));
+  }), []);
   return null;
 }

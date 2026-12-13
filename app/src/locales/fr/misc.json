@@ -59,7 +59,7 @@
       "open": "Mission encore ouverte, rien ne tourne : pas de process, ou pas encore de tour terminé.",
       "interrupted": "Coupée avant la fin : {reason}."
     },
-    "reason": { "rate_limit": "limite d'usage du compte atteinte", "exhausted": "compte sans crédit", "backend_unavailable": "backend indisponible", "overloaded": "modèle surchargé", "request_refused": "requête refusée par le fournisseur", "permission_denied": "permission refusée", "killed": "process tué", "stopped": "arrêtée à la main", "timeout": "tour silencieux trop longtemps", "turn_budget": "budget de durée du tour atteint", "tool_loop": "même appel d'outil répété", "crash": "arrêt inattendu", "unknown": "cause inconnue" },
+    "reason": { "rate_limit": "limite d'usage du compte atteinte", "exhausted": "compte sans crédit", "backend_unavailable": "backend indisponible", "overloaded": "modèle surchargé", "request_refused": "requête refusée par le fournisseur", "permission_denied": "permission refusée", "killed": "process tué", "stopped": "arrêtée à la main", "timeout": "tour silencieux trop longtemps", "turn_budget": "budget de durée du tour atteint", "tool_loop": "même appel d'outil répété", "step_limit": "limite d'appels d'outils atteinte", "token_budget": "budget de tokens atteint", "crash": "arrêt inattendu", "unknown": "cause inconnue" },
     "pendingMessages": "{count, plural, one {# message} other {# messages}} en attente dans la boîte",
     "openDeliveries": "{count, plural, one {# demande} other {# demandes}} sans réponse"
   },

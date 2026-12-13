@@ -278,6 +278,9 @@ function checkText(title: string, body: string, chainIds: readonly string[]): Pr
     : { name: 'pr_text', ok: false, detail: `the title or the description carries ${found.join(', ')}` };
 }
 
+/** Paths per `git check-ignore` call, so a large diff costs few git calls. */
+const PRIVATE_PATHS_CHUNK = 200;
+
 /**
  * Paths of the diff that the repository's own ignore rules cover: force-added
  * files that were meant to stay out of it. For Timon this is `docs/`, the
@@ -288,23 +291,14 @@ async function checkPrivatePaths(repo: string, range3: string): Promise<PrCheck>
   if (diff.code !== 0) return { name: 'private_paths', ok: false, detail: 'cannot list the files the branch changes' };
   const paths = diff.stdout.split('\0').filter(Boolean);
   if (paths.length === 0) return { name: 'private_paths', ok: true, detail: 'the branch changes no file' };
-  // The files themselves, never a folder with a trailing slash: git matches a
-  // blank (CRLF or spaces-only) .gitignore line against every "dir/" and would
-  // refuse a legitimate subfolder. A file inside an ignored folder is still
-  // reported, since git checks the parent folders of the path it is given.
-  // Batched so a large diff stays under the command-line limit of Windows.
+  // Real file paths, never a folder spec ending in a slash: git matches such a
+  // spec against a blank CRLF line or a line of spaces of the .gitignore, a
+  // false positive on every folder. git still honours a rule that ignores a
+  // parent folder when it is given the file inside it. Chunked so that a large
+  // diff stays within the command line limits with a bounded number of calls.
   const ignored: string[] = [];
-  const batches: string[][] = [];
-  let current: string[] = [];
-  let size = 0;
-  for (const p of paths) {
-    if (current.length > 0 && size + p.length > 8000) { batches.push(current); current = []; size = 0; }
-    current.push(p);
-    size += p.length + 1;
-  }
-  batches.push(current);
-  for (const batch of batches) {
-    const r = await gitRead(repo, ['check-ignore', '--no-index', '--', ...batch]);
+  for (let i = 0; i < paths.length; i += PRIVATE_PATHS_CHUNK) {
+    const r = await gitRead(repo, ['check-ignore', '--no-index', '--', ...paths.slice(i, i + PRIVATE_PATHS_CHUNK)]);
     // 0: some are ignored, 1: none is; anything else is an error, which refuses.
     if (r.code === 1) continue;
     if (r.code !== 0) return { name: 'private_paths', ok: false, detail: 'cannot check the files of the diff against the ignore rules' };

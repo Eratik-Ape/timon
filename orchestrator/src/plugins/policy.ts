@@ -23,6 +23,9 @@ import { CONFIG_FILE, config, loadConfig, setConfig } from '../config/load.js';
 import { getHost } from '../host/index.js';
 import type { Assert, Equals } from '../type-equality.js';
 import type { PluginPolicyError as ContractPluginPolicyError } from './sdk-contract/core.js';
+import type { PluginPermissionRequestInput, PluginPermissionRequestResult } from './sdk-contract/permissions.js';
+import type { PluginMcpServerDecl } from './manifest.js';
+import { clearPluginPermissionRequests, recordPluginPermissionRequest, resetPluginPermissionRequests } from './permission-requests.js';
 
 /** Refusal by policy — distinct from `PluginPermissionError` (undeclared). */
 export class PluginPolicyError extends Error {
@@ -239,7 +242,7 @@ export function pluginHttpHosts(pluginId: string): readonly string[] {
  * in the shared `allow`, or in the caller's own `byPlugin` entry — never in
  * another plugin's.
  */
-export function assertFetchAllowed(pluginId: string, input: unknown): void {
+export function assertFetchAllowed(pluginId: string, input: unknown, options?: { requestOnRefusal: false }): void {
   let url: URL;
   try { url = new URL(targetUrl(input)); }
   catch { throw new PluginPolicyError(pluginId, 'http:outbound', 'unreadable target URL'); }
@@ -250,6 +253,7 @@ export function assertFetchAllowed(pluginId: string, input: unknown): void {
   const own = pluginHttpHosts(pluginId);
   const host = url.hostname.toLowerCase();
   if (!allow.some((entry) => hostMatches(entry, host)) && !own.some((entry) => hostMatches(entry, host))) {
+    if (options?.requestOnRefusal !== false) requestPluginHttpHost(pluginId, url);
     throw new PluginPolicyError(
       pluginId,
       'http:outbound',
@@ -258,6 +262,24 @@ export function assertFetchAllowed(pluginId: string, input: unknown): void {
         : 'no host is reachable by this plugin — pluginPolicy.http.allow is empty and nothing is opened to it in pluginPolicy.http.byPlugin',
     );
   }
+}
+
+export function requestPluginHttpHost(pluginId: string, url: URL): void {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+  const declared = declaredHttpHost(pluginId, url.hostname);
+  if (declared) recordPluginPermissionRequest(pluginId, { kind: 'http:outbound', host: declared });
+}
+
+function declaredHttpHost(pluginId: string, host: string): string | undefined {
+  let declared: string | undefined;
+  // Only consent to a manifest entry, preferring an exact host or the narrowest wildcard.
+  for (const candidate of MOUNTED.get(pluginId)?.httpHosts ?? []) {
+    if (candidate === host) return candidate;
+    if (host.startsWith('*.')) continue;
+    if (!hostMatches(candidate, host)) continue;
+    if (!declared || candidate.length > declared.length) declared = candidate;
+  }
+  return declared;
 }
 
 /** `live`, keeping only what `disk` still grants. The same object when nothing goes. */
@@ -287,8 +309,8 @@ function narrowGrantTable(live: Record<string, string[]>, disk: Record<string, s
  * absent for a moment, which must not cost it its approval; and a remove followed
  * at once by an add may never show the daemon a package missing.
  *
- * Narrows only. A grant ADDED to the file still waits for a restart, as it always
- * did. An unreadable file says nothing about what the operator meant: nothing moves.
+ * Narrows only. An addition takes effect through an explicit grant or at boot.
+ * An unreadable file says nothing about what the operator meant: nothing moves.
  */
 export function narrowLivePluginGrants(file: string = CONFIG_FILE): void {
   if (!existsSync(file)) return;
@@ -349,8 +371,14 @@ const CARDED = new Set<string>();
 /** Plugins whose spawn card was looked for and closed since their last refusal. */
 const CLEARED = new Set<string>();
 
-/** How the loader admitted a mounted plugin: the package's trust and whether its manifest declares `missions:spawn`. */
-export type PluginSpawnStanding = { trust: 'builtin' | 'signed' | 'unsigned'; declaresSpawn: boolean };
+/** Trust and declarations from the manifest the loader admitted. */
+export type PluginSpawnStanding = {
+  trust: 'builtin' | 'signed' | 'unsigned';
+  declaresSpawn: boolean;
+  httpHosts?: readonly string[];
+  /** The `mcpServers` of a manifest that declares `mcp:attach`. */
+  mcpServers?: PluginMcpServerDecl[];
+};
 
 /**
  * Plugins mounted right now, as the loader admitted them. Fed at mount and
@@ -366,6 +394,11 @@ export function setPluginSpawnStanding(pluginId: string, standing: PluginSpawnSt
   else MOUNTED.delete(pluginId);
 }
 
+/** What the loader admitted for a plugin mounted right now. */
+export function mountedPluginStanding(pluginId: string): Readonly<PluginSpawnStanding> | undefined {
+  return MOUNTED.get(pluginId);
+}
+
 /** Built in or signed: the product's keys vouch for the package, and it asked for the permission. */
 function vouchedSpawner(pluginId: string): boolean {
   const standing = MOUNTED.get(pluginId);
@@ -378,6 +411,7 @@ export function resetPluginPolicyState(): void {
   CARDED.clear();
   CLEARED.clear();
   MOUNTED.clear();
+  resetPluginPermissionRequests();
 }
 
 /** Anchor of a plugin's spawn cards (approval and quota): a spawn that goes through closes them. */
@@ -404,8 +438,8 @@ export function spawnCardsSettled(): Promise<void> {
   return cardWrites;
 }
 
-/** The plugin spawned after all: its card is answered, and a later refusal may raise a new one. */
-function closeCard(pluginId: string): void {
+/** An approval, a refusal, or a successful spawn answers the outstanding card. */
+export function answerPluginSpawnCard(pluginId: string): void {
   // Once per process and plugin: a card raised before a restart is not in CARDED, yet still shown.
   if (CLEARED.has(pluginId)) return;
   CLEARED.add(pluginId);
@@ -421,6 +455,7 @@ function closeCard(pluginId: string): void {
  * package gone (only it can close the card on the devices).
  */
 export function closePluginSpawnCards(pluginId: string): Promise<void> {
+  clearPluginPermissionRequests(pluginId);
   CARDED.delete(pluginId);
   CLEARED.delete(pluginId);
   queueCardWrite(({ resolveGoneAnchor }) => resolveGoneAnchor(spawnCardAnchor(pluginId)));
@@ -460,34 +495,71 @@ export function grantedKanbanProjects(pluginId: string): readonly string[] {
   return Object.prototype.hasOwnProperty.call(table, pluginId) ? table[pluginId]! : [];
 }
 
-/**
- * A signed or built-in plugin declaring `missions:spawn` is approved without an
- * entry (decision of 2026-11-02): the distributor's signature stands for the
- * operator's consent, and a fresh install must not stop on a config file nobody
- * can edit from the app. `denied` overrides everything, and `autoApproveSigned:
- * false` puts every plugin back behind `approved`. The quota is not decided here.
- */
-function requireSpawnApproval(pluginId: string, via: string): void {
+/** The publisher's signature can stand for consent. An explicit denial has priority. */
+export function pluginSpawnGrant(pluginId: string): 'signed' | 'approved' | 'denied' | 'none' {
   const policy = config().pluginPolicy.spawn;
-  if (policy.denied.includes(pluginId)) {
+  if (policy.denied.includes(pluginId)) return 'denied';
+  if (policy.autoApproveSigned && vouchedSpawner(pluginId)) return 'signed';
+  return policy.approved.includes(pluginId) ? 'approved' : 'none';
+}
+
+function spawnApproval(pluginId: string): 'granted' | 'denied' | 'pending' {
+  const grant = pluginSpawnGrant(pluginId);
+  if (grant === 'denied') return 'denied';
+  return grant === 'none' ? 'pending' : 'granted';
+}
+
+function requestSpawnApproval(pluginId: string, via: string, unsigned: boolean, reason?: string) {
+  const request = MOUNTED.get(pluginId)?.declaresSpawn === false
+    ? undefined
+    : recordPluginPermissionRequest(pluginId, { kind: 'missions:spawn' }, reason);
+  if (request) raiseCard(
+    pluginId,
+    `Plugin \`${pluginId}\` wants to spawn missions`,
+    `It called \`${via}\`, which uses this machine's AI subscriptions. `
+    + (unsigned ? 'The plugin is unsigned. ' : '')
+    + `A superadmin can review the request in Plugins, or add \`${pluginId}\` to \`pluginPolicy.spawn.approved\` in timon.config.json.`,
+    daemonMessage('plugin_spawn_requested', { pluginId, via, unsigned: unsigned ? 'yes' : 'no' }),
+  );
+  return request;
+}
+
+/** Read the live standing or record a request. Only the operator's routes can grant it. */
+export function requestPluginPolicyPermission(
+  pluginId: string, input: Exclude<PluginPermissionRequestInput, { permission: 'mcp:attach' }>,
+): PluginPermissionRequestResult {
+  const { permission, reason } = input;
+  if (permission === 'missions:spawn') {
+    const standing = MOUNTED.get(pluginId);
+    if (!standing?.declaresSpawn) return { status: 'denied', id: null };
+    const status = spawnApproval(pluginId);
+    if (status !== 'pending') return { status, id: null };
+    const request = requestSpawnApproval(pluginId, 'ctx.permissions.request', standing.trust === 'unsigned', reason);
+    return request ? { status: 'pending', id: request.id } : { status: 'denied', id: null };
+  }
+
+  const declared = declaredHttpHost(pluginId, input.host);
+  if (!declared) return { status: 'denied', id: null };
+  const allowed = [...config().pluginPolicy.http.allow, ...pluginHttpHosts(pluginId)];
+  if (allowed.some((entry) => hostCovers(entry, input.host))) {
+    return { status: 'granted', id: null };
+  }
+  const request = recordPluginPermissionRequest(pluginId, { kind: 'http:outbound', host: declared }, reason);
+  return request ? { status: 'pending', id: request.id } : { status: 'denied', id: null };
+}
+
+function requireSpawnApproval(pluginId: string, via: string): void {
+  const status = spawnApproval(pluginId);
+  if (status === 'granted') return;
+  if (status === 'denied') {
     throw new PluginPolicyError(
       pluginId,
       'missions:spawn',
       'listed in `pluginPolicy.spawn.denied` — remove it from timon.config.json to allow it',
     );
   }
-  if (policy.approved.includes(pluginId)) return;
-  if (policy.autoApproveSigned && vouchedSpawner(pluginId)) return;
-  // Said only when known: a plugin not mounted any more may well be signed.
   const unsigned = MOUNTED.get(pluginId)?.trust === 'unsigned';
-  raiseCard(
-    pluginId,
-    `Plugin \`${pluginId}\` wants to spawn missions`,
-    `It called \`${via}\`, which consumes this machine's AI subscriptions. `
-    + (unsigned ? 'It is not signed, so it is not approved automatically. ' : '')
-    + `Add \`${pluginId}\` to \`pluginPolicy.spawn.approved\` in timon.config.json to allow it.`,
-    daemonMessage('plugin_spawn_requested', { pluginId, via, unsigned: unsigned ? 'yes' : 'no' }),
-  );
+  requestSpawnApproval(pluginId, via, unsigned);
   throw new PluginPolicyError(
     pluginId,
     'missions:spawn',
@@ -507,7 +579,8 @@ function requireSpawnApproval(pluginId: string, via: string): void {
  */
 export function assertSpawnApproved(pluginId: string, via: string = 'ctx.missions.spawn'): void {
   requireSpawnApproval(pluginId, via);
-  closeCard(pluginId);
+  clearPluginPermissionRequests(pluginId, (scope) => scope.kind === 'missions:spawn');
+  answerPluginSpawnCard(pluginId);
 }
 
 /**
@@ -533,6 +606,7 @@ export function assertSpawnApproved(pluginId: string, via: string = 'ctx.mission
 export function assertSpawnAllowed(pluginId: string, now: number = Date.now(), via: string = 'ctx.missions.spawn', count: number = 1): void {
   const policy = config().pluginPolicy.spawn;
   requireSpawnApproval(pluginId, via);
+  if (clearPluginPermissionRequests(pluginId, (scope) => scope.kind === 'missions:spawn')) answerPluginSpawnCard(pluginId);
   const window = SPAWNS.get(pluginId)?.filter((t) => now - t < policy.windowMs) ?? [];
   if (window.length + count > policy.max) {
     SPAWNS.set(pluginId, window);
@@ -554,7 +628,7 @@ export function assertSpawnAllowed(pluginId: string, now: number = Date.now(), v
   }
   for (let i = 0; i < count; i++) window.push(now);
   SPAWNS.set(pluginId, window);
-  closeCard(pluginId);
+  answerPluginSpawnCard(pluginId);
 }
 
 /**

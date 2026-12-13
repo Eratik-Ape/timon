@@ -206,6 +206,8 @@ test('a blocked or interrupted task says why in the context zone, and a finished
     assert.match(m.text('context'), /Waits for a review/);
     assert.match(m.text('context'), /rate_limit/, 'the raw cause stays grepable');
     assert.equal(m.zone('actions'), null, 'mark-merged waits for the popup on a blocked task');
+    await m.render(task({ status: 'BLOCKED', blocked_reason: 'Waits for a review', mission_id: 'm-3' }));
+    assert.ok(m.zone('actions')?.querySelector('[aria-label="Open the mission"]'), 'a blocked task that ran a mission keeps its button');
 
     await m.render(task({ status: 'DONE', awaiting_merge: true, mission_id: 'm-2' }));
     assert.equal(m.zone('context'), null);

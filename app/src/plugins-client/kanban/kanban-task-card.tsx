@@ -96,7 +96,6 @@ export function KanbanTaskCard({
   ].filter(Boolean).join(' · ');
   const scheduled = t.scheduled_at ? formatScheduled(t.scheduled_at) : null;
   // The mission is reached from its button; a click anywhere else opens the task.
-  // A BLOCKED task keeps the mission that failed: that is the one to read to see why.
   const showsMission = !!t.mission_id && (running || t.status === 'DONE' || t.status === 'BLOCKED');
 
   // The daemon's summary says what the mission waits on and for how long; the

@@ -13,7 +13,7 @@ import type { PluginPermission } from './permissions.js';
  * `apiVersion` is `<=` its own. The minor of `@timon-ai/sdk`'s version is this
  * number.
  */
-export const PLUGIN_API_VERSION = 30;
+export const PLUGIN_API_VERSION = 31;
 
 /**
  * What a plugin is; spelled out from `PLUGIN_KINDS`. Not exported by the SDK:
@@ -179,6 +179,18 @@ export type PluginStandaloneDecl = {
   permissions: PluginStandalonePermission[];
 };
 
+/**
+ * API 26 — a remote MCP server the plugin may ask to attach to an agent (needs
+ * `mcp:attach`). `url` is a public `http(s)` endpoint without credentials,
+ * a query or a fragment. Timon checks the address at approval and at each launch.
+ */
+export type PluginMcpServerDecl = {
+  id: string;
+  name?: string | undefined;
+  url: string;
+  why?: string | undefined;
+};
+
 /** One anonymous path: `GET` or `POST`, relative to `/api/plugins/<id>`, `/segment` or `/:param`. */
 export type PluginPublicPathDecl = { method: 'GET' | 'POST'; path: string };
 
@@ -225,6 +237,8 @@ export type PluginManifest = {
   standalone?: PluginStandaloneDecl | undefined;
   secrets?: PluginSecretDecl[] | undefined;
   http?: PluginHttpDecl | undefined;
+  /** API 26 — remote MCP servers `ctx.permissions.request` may ask to attach to an agent. Requires `mcp:attach`. */
+  mcpServers?: PluginMcpServerDecl[] | undefined;
   /** API 15 — folder of the package holding the migrations of `ctx.sql` (`NNN-name.sql`). Requires `storage:sql`. */
   migrations?: string | undefined;
   /** API 22 — business events of other plugins listened to (`ctx.businessEvents.on`), full names `<plugin>:<name>@<version>`. Requires `events:listen`. */

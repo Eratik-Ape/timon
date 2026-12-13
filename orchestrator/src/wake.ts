@@ -679,6 +679,20 @@ async function routeToOwnerMissions(
   const defer = (missionId: string, msgs: AgentMessageRow[], exactReply: boolean, why: string): void => {
     const tries = (routeDeferrals.get(missionId) ?? 0) + 1;
     routeDeferrals.set(missionId, tries);
+    // A live owner inside an active turn is making progress (a parent long in
+    // `mission_wait`): forking a second mission of the same agent next to it
+    // duplicates the work. The fallback is for an owner that is dead or idle;
+    // a hung turn is the hung reaper's job, which ends it and frees the batch.
+    if (isRunning(missionId) && getTurnState(missionId)?.turnActive) {
+      // Quiet: first deferral, then once per ceiling, not every sweep.
+      if (tries === 1 || tries % MAX_ROUTE_DEFERRALS === 0) {
+        console.log(
+          `[wake] ${agent}: mission ${missionId.slice(0, 8)} busy (${why}) — owner alive in an active turn, ` +
+          `delivery deferred (${tries} sweeps, ${msgs.length} msg)`,
+        );
+      }
+      return;
+    }
     if (exactReply || tries <= MAX_ROUTE_DEFERRALS) {
       console.log(
         `[wake] ${agent}: mission ${missionId.slice(0, 8)} busy (${why}) — delivery deferred ` +

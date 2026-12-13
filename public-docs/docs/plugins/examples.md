@@ -3,7 +3,7 @@ title: Example cookbook
 sidebar_position: 18
 ---
 
-52 supplied packages demonstrate the public contract. Commentary is written for this guide; code excerpts are copied verbatim from the named files. Some original strings are French. Regenerate excerpts with `node scripts/gen-examples.mjs`.
+53 supplied packages demonstrate the public contract. Commentary is written for this guide; code excerpts are copied verbatim from the named files. Some original strings are French. Regenerate excerpts with `node scripts/gen-examples.mjs`.
 
 The packages are in the [`examples`](https://github.com/ai-timon/timon/tree/main/examples) folder of the public repository, [github.com/ai-timon/timon](https://github.com/ai-timon/timon). They are unsigned: turn on developer mode first, as [Testing](testing.md) explains; Free is enough. Read a package before you install it, as you would any third-party code.
 
@@ -3021,4 +3021,34 @@ From `examples/plugin-webhook-bridge/lib/index.js`, line 56 (excerpt):
       // Inbound URLs, credentials and identity fields never select the callback.
       return { externalId: text(message.id), text: text(message.text, 64_000), replyContext: { room: text(message.room) } };
     },
+```
+
+## Request approval for a declared permission {#permission-request}
+
+Source: `examples/plugin-permission-request`. Manifest ID: `example-permission-request`. Minimum API: **26**.
+
+API 26. The host half asks for mission spawning and a host declared in its manifest. It reports whether each request is granted, denied or pending. A superadmin decides whether to approve pending requests.
+
+Permissions: `http:outbound`, `missions:spawn`. Read the [related guide](permissions.md).
+
+`timon plugin add ./examples/plugin-permission-request` installs this package on the target instance.
+
+From `examples/plugin-permission-request/lib/index.js`, line 2 (excerpt):
+
+```js
+export async function apply(ctx) {
+  const [http, spawn] = await Promise.all([
+    ctx.permissions.request({
+      permission: 'http:outbound',
+      host: 'status.example.com',
+      reason: 'Read the status service for a project report.',
+    }),
+    ctx.permissions.request({
+      permission: 'missions:spawn',
+      reason: 'Start an agent to prepare the project report.',
+    }),
+  ]);
+  ctx.log.info('Status service access', http.status);
+  ctx.log.info('Mission spawning', spawn.status);
+}
 ```

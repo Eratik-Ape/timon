@@ -1,6 +1,6 @@
 {
   "name": "@timon-ai/provider-testing",
-  "version": "0.30.0",
+  "version": "0.31.0",
   "license": "AGPL-3.0-only",
   "description": "Conformance bench for Timon provider and dictation plugins: a test-only dependency, never shipped with a plugin",
   "keywords": [

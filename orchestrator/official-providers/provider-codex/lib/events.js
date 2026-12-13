@@ -36,6 +36,9 @@ function mapCodexEvent(raw) {
                         subtype: 'success',
                         is_error: false,
                         total_cost_usd: 0,
+                        // Codex counts these tokens from the start of its session, not for the turn:
+                        // whoever sums them across results must add the growth only.
+                        usage_scope: 'session',
                         usage: {
                             input_tokens: e.usage?.input_tokens ?? 0,
                             output_tokens: e.usage?.output_tokens ?? 0,

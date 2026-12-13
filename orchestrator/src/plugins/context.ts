@@ -43,6 +43,7 @@ import { createAccountProviderFacade } from './account-provider-facade.js';
 import { createPermissionSourceFacade } from './permission-source-facade.js';
 import { publishPluginRealtime } from './realtime.js';
 import express, { type Router } from 'express';
+import { z } from 'zod';
 import { openIntegrationSession, type PluginIntegrationSession, type PluginIntegrationSessionOptions } from './integration-session.js';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -51,7 +52,8 @@ import { bus } from '../bus.js';
 import { dbApi, type DbViewer } from '../db.js';
 import { getHost } from '../host/index.js';
 import { PLUGIN_TOKEN_KEY_FILE, pluginDataDir } from '../paths.js';
-import { openPluginKvValue, readPluginSecret } from '../secrets/plugins.js';
+import { openPluginKvValue, readPluginSecret, sealPluginKvValue } from '../secrets/plugins.js';
+import { PLUGIN_OWN_SECRET_KV_PREFIX } from '../secrets/store.js';
 import { systemEnv } from '../secrets/env.js';
 import { credentialDirProblem } from '../backends/provider-declarations.js';
 import { scopedDb } from '../users/scoped-db.js';
@@ -87,8 +89,9 @@ import {
 } from './als.js';
 import { assertCompositionMutable } from '../license/capabilities.js';
 import { licenseState } from '../license/runtime.js';
-import { assertExecAllowed, assertFetchAllowed, assertSpawnAllowed, grantedKanbanProjects, PluginPolicyError } from './policy.js';
+import { assertExecAllowed, assertFetchAllowed, assertSpawnAllowed, grantedKanbanProjects, PluginPolicyError, requestPluginHttpHost, requestPluginPolicyPermission } from './policy.js';
 import { maybeUserConnectionService, userConnectionService } from './user-connections.js';
+import { requestPluginMcpAttach } from './mcp-attach.js';
 import {
   isPluginTaskEventKind, PLUGIN_TASK_EVENT_KINDS, subscribePluginTaskEvent, type PluginTaskEventHandler,
   type PluginTaskEventKind,
@@ -149,7 +152,7 @@ import {
   agentsFor, type AgentCallerScope, type PluginAgent, type PluginAgentAvatar, type PluginAgentDeleteOptions, type PluginAgentInput, type PluginAgentPatch, type PluginTeam, type PluginTeamInput, type ScopedAgents,
 } from './agents-facade.js';
 import {
-  assertSpawnOverrides, missionControlFor, type MissionControlCallerScope, type PluginMissionForkInput,
+  assertReadOnlySpawn, assertSpawnOverrides, missionControlFor, type MissionControlCallerScope, type PluginMissionForkInput,
   type PluginMissionSearchFilter, type PluginStopScope, type PluginTraceOptions, type ScopedMissionControl,
 } from './missions-facade.js';
 import {
@@ -233,13 +236,15 @@ import type { WebhookFormatId } from './webhook-format-ids.js';
 import {
   isPluginPermission,
   PROFILE_LAUNCH_DIAGNOSTIC_API_VERSION,
+  PLUGIN_MCP_SERVER_ID_RE,
+  POLICY_HOST_RE,
   type PluginManifest,
   type PluginPermission,
   type PluginSetting,
 } from './manifest.js';
 import type { PluginEventKind } from './sdk-contract/events.js';
 import { PLUGIN_EVENT_KINDS } from './event-kinds.js';
-import type { PluginPermission as ContractPluginPermission } from './sdk-contract/permissions.js';
+import type { PluginPermission as ContractPluginPermission, PluginPermissions } from './sdk-contract/permissions.js';
 import type { Equals } from '../type-equality.js';
 import type { PluginAsyncEffectHandle, PluginEffect } from './sdk-contract/effects.js';
 import type { PluginExecResult, PluginSettingValue, PluginSqlDatabase, PluginStorage } from './sdk-contract/core.js';
@@ -428,6 +433,9 @@ export const PLUGIN_ROUTE_PREFIX = '/api/plugins';
  */
 const SETTINGS_PREFIX = '@settings/';
 const CONNECTION_SECRETS_PREFIX = '@connections/';
+/** `ctx.storage.secrets` (API 31): names and size of a plugin's own sealed secrets. */
+const OWN_SECRET_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+const OWN_SECRET_MAX_CHARS = 8192;
 
 /** Thrown when a facade is called without the corresponding permission (§10.4). */
 export class PluginPermissionError extends Error {
@@ -698,6 +706,25 @@ export type PluginSpec = {
 
 // ── Construction ──────────────────────────────────────────────────────────────
 
+// A plugin supplies the text displayed to the operator. Keep it on a single line.
+const permissionRequestReason = z.string().max(300)
+  .transform((value) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim())
+  .pipe(z.string().min(1));
+const permissionRequestSchema = z.discriminatedUnion('permission', [
+  z.strictObject({ permission: z.literal('missions:spawn'), reason: permissionRequestReason }),
+  z.strictObject({
+    permission: z.literal('http:outbound'),
+    host: z.string().trim().toLowerCase().regex(POLICY_HOST_RE),
+    reason: permissionRequestReason,
+  }),
+  z.strictObject({
+    permission: z.literal('mcp:attach'),
+    server: z.string().regex(PLUGIN_MCP_SERVER_ID_RE),
+    agent: z.string().min(1).max(200),
+    reason: permissionRequestReason,
+  }),
+]);
+
 /**
  * Cordis context under which the loader (P.3) mounts a third-party plugin: all
  * registry services are isolated and therefore unavailable. Only context
@@ -738,6 +765,16 @@ export function createPluginContext(
     composition();
     if (!granted.has(p)) throw new PluginPermissionError(id, p);
   };
+  const request: PluginPermissions['request'] = async (input) => {
+    const parsed = permissionRequestSchema.safeParse(input);
+    if (!parsed.success) throw new TypeError('Invalid plugin permission request');
+    assert(parsed.data.permission);
+    if (parsed.data.permission === 'mcp:attach') return requestPluginMcpAttach(spec.manifest, parsed.data);
+    return requestPluginPolicyPermission(id, parsed.data);
+  };
+  // Existing plugins use this value as a plain list, including spreading and serializing it.
+  const permissions = Object.assign([...granted], { request });
+  Object.defineProperty(permissions, 'request', { enumerable: false, configurable: false, writable: false });
   const assertPermission = (permission: string) => {
     composition();
     if (isPluginPermission(permission) && !granted.has(permission)) {
@@ -1136,7 +1173,17 @@ export function createPluginContext(
     }
     // Same table again: user connection secrets are read through their facade only.
     if (key.startsWith(CONNECTION_SECRETS_PREFIX)) throw new Error(`plugin \`${id}\`: prefix \`${CONNECTION_SECRETS_PREFIX}\` is reserved`);
+    // And the plugin's own sealed secrets: through `storage.secrets` only, so a
+    // `kv.set` can never put cleartext where a sealed value is expected.
+    if (key.startsWith(PLUGIN_OWN_SECRET_KV_PREFIX)) throw new Error(`plugin \`${id}\`: prefix \`${PLUGIN_OWN_SECRET_KV_PREFIX}\` is reserved`);
     return key;
+  };
+
+  const ownSecretKey = (name: unknown): string => {
+    if (typeof name !== 'string' || !OWN_SECRET_NAME.test(name)) {
+      throw new Error(`plugin \`${id}\`: a secret name is 1 to 64 letters, digits, \`_\`, \`.\` or \`-\``);
+    }
+    return `${PLUGIN_OWN_SECRET_KV_PREFIX}${name}`;
   };
 
   const storage: PluginStorage = {
@@ -1158,13 +1205,39 @@ export function createPluginContext(
         assert('storage');
         return host.kv
           .list(id, p)
-          .filter((r) => !r.key.startsWith(SETTINGS_PREFIX) && !r.key.startsWith(CONNECTION_SECRETS_PREFIX))
+          .filter((r) => !r.key.startsWith(SETTINGS_PREFIX) && !r.key.startsWith(CONNECTION_SECRETS_PREFIX)
+            && !r.key.startsWith(PLUGIN_OWN_SECRET_KV_PREFIX))
           .map((r) => ({ key: r.key, value: JSON.parse(r.value) as unknown }));
       },
     },
     get dir(): string {
       assert('storage');
       return host.dataDir(id);
+    },
+    // Sealed with the vault's key under an identity bound to the plugin and the
+    // name, like a `secret` setting: a row copied to another plugin or name does
+    // not open. Nothing here puts a value in an error.
+    secrets: {
+      async get(name: string): Promise<string | undefined> {
+        assert('storage');
+        const key = ownSecretKey(name);
+        const raw = host.kv.get(id, key);
+        if (raw === undefined) return undefined;
+        const value: unknown = JSON.parse(openPluginKvValue(id, key, raw, (sealed) => host.kv.set(id, key, sealed)));
+        return typeof value === 'string' ? value : undefined;
+      },
+      async set(name: string, value: string): Promise<void> {
+        assert('storage');
+        const key = ownSecretKey(name);
+        if (typeof value !== 'string' || value.length === 0 || value.length > OWN_SECRET_MAX_CHARS) {
+          throw new Error(`plugin \`${id}\`: a secret value is a non-empty string of at most ${OWN_SECRET_MAX_CHARS} characters`);
+        }
+        host.kv.set(id, key, sealPluginKvValue(id, key, JSON.stringify(value)));
+      },
+      async delete(name: string): Promise<void> {
+        assert('storage');
+        host.kv.del(id, ownSecretKey(name));
+      },
     },
   };
 
@@ -1214,7 +1287,7 @@ export function createPluginContext(
     },
     id,
     version: spec.version,
-    permissions: [...granted],
+    permissions,
     config: spec.config ?? {},
     log: {
       info: (...a: unknown[]) => console.log(prefix, ...a),
@@ -1419,6 +1492,7 @@ export function createPluginContext(
         // says how often, and whether the operator ever agreed (audit #5). A
         // spawn burns the machine's AI subscription, so it is the one façade
         // where an unbounded loop costs real money.
+        await assertReadOnlySpawn(input.agent, input);
         assertSpawnOverrides(input.agent, input, currentPluginViewer(id));
         assertSpawnAllowed(id);
         // `channel` is ENFORCED and never taken from the caller: this makes a
@@ -2058,12 +2132,13 @@ export function createPluginContext(
         // `fetch` means "no permission", and a host outside the allowlist is a
         // different fact the plugin must be able to tell apart.
         try {
-          assertFetchAllowed(id, input);
+          assertFetchAllowed(id, input, { requestOnRefusal: false });
         } catch (refusal) {
           // Outside the operator's allowlist, a destination a user registered
           // and someone approved — reached only through the SSRF guard.
           const url = refusal instanceof PluginPolicyError ? fetchTarget(input) : undefined;
           if (url && host.destinations?.approved(id, url)) return host.destinations.fetch(id, input, init);
+          if (url) requestPluginHttpHost(id, url);
           throw refusal;
         }
         return host.fetch(input, init);
@@ -2173,8 +2248,12 @@ export function daemonHost(ctx: Context): PluginHost {
     missions: {
       async spawn(input) {
         const { spawnAgent } = await import('../agent.js');
-        const missionId = await spawnAgent(input.agent, input.mission, { channel: input.channel, meta: input.meta }, {
+        // The read-only mark rides in the source, read again at every turn (`read-only-mission.ts`).
+        const { readOnlySourceMeta } = await import('../read-only-mission.js');
+        const meta = input.readOnly === true ? readOnlySourceMeta(input.meta) : input.meta;
+        const missionId = await spawnAgent(input.agent, input.mission, { channel: input.channel, meta }, {
           ownerUserId: input.ownerUserId,
+          ...(input.readOnly === true ? { permissionModeOverride: 'plan' } : {}),
           modelOverride: input.model ?? null,
           backendOverride: input.backend ?? null,
           extraSkills: input.extraSkills,

@@ -2264,6 +2264,7 @@
       "title": "Aspetto della chat",
       "flatBubbles": "Bolle piatte (senza bordo)",
       "flatInput": "Campo di input piatto (senza bordo)",
+      "showTitle": "Titolo della conversazione",
       "toolCalls": "Chiamate agli strumenti",
       "enterWhileWorking": "Invio mentre l’agente lavora",
       "enterWhileWorkingMode": {

@@ -15,6 +15,10 @@
  * shows each of its children, by id: what it launches, where it sends the voice
  * (TODO #673), and the secrets and hosts it names, with boxes of its own (TODO #660).
  *
+ * A plugin declaring `missions:spawn` (`preview.spawn`) gets a "Start missions"
+ * block: what it spends, the shared quota, and a box (unticked) when neither its
+ * signature nor the configuration has decided already.
+ *
  * Unsigned code (the package, or a child the bundle installs) is said twice:
  * with developer mode off, the sheet says why it will not load and how to turn
  * the mode on; and Install always asks first, mode on or off, since a package
@@ -35,6 +39,8 @@ import { PluginSettingsFold } from '@/components/plugin-settings-fold';
 import { ProviderInstallConsent } from '@/components/provider-install-consent';
 import { PluginInstallChildren } from '@/components/plugin-install-children';
 import { PluginVaultConsent } from '@/components/plugin-vault-consent';
+import { PluginSpawnConsent } from '@/components/plugin-spawn-consent';
+import { spawnTickable } from '@/lib/plugin-spawn';
 import { PluginInstallDeveloperMode } from '@/components/plugin-install-developer-mode';
 import { PluginInstallTeam } from '@/components/plugin-install-team';
 import { TeamAvatars } from '@/components/team-avatars';
@@ -96,10 +102,15 @@ export function PluginInstallDialog({
   /** Why the sheet was shown again (the daemon found it stale at the click). */
   notice?: string | null;
   onOpenChange: (open: boolean) => void;
-  onInstall: (preview: PluginPreview, authorizeExec?: string[], vault?: VaultConsent, execChildren?: ChildExecConsent[], vaultChildren?: ChildVaultConsent[]) => void;
+  onInstall: (
+    preview: PluginPreview, authorizeExec?: string[], vault?: VaultConsent, execChildren?: ChildExecConsent[], vaultChildren?: ChildVaultConsent[],
+    approveSpawn?: boolean,
+  ) => void;
 }): React.ReactElement | null {
   // Accepting a provider's programs is its own act, off until the person ticks it.
   const [allow, setAllow] = useState(false);
+  // So is letting it start missions: unticked for every new preview.
+  const [allowSpawn, setAllowSpawn] = useState(false);
   // Tied to the token: a refreshed preview starts again from its own defaults, never from stale boxes.
   const [vaultTicks, setVaultTicks] = useState<{ token: string; ticks: VaultTicks } | null>(null);
   // Same for the boxes of a bundle's providers, one per child, never shared.
@@ -107,7 +118,7 @@ export function PluginInstallDialog({
   // And for each child's secrets and hosts, by id.
   const [childTicks, setChildTicks] = useState<{ token: string; ids: Record<string, VaultTicks> } | null>(null);
   const token = preview?.token;
-  useEffect(() => { setAllow(false); }, [token]);
+  useEffect(() => { setAllow(false); setAllowSpawn(false); }, [token]);
   const caps = useCapabilities();
   // Developer mode as the daemon applies it now, read when the sheet shows unsigned code.
   const [developer, setDeveloper] = useState<DeveloperModeState | null>(null);
@@ -168,7 +179,11 @@ export function PluginInstallDialog({
       cancelLabel: t('pluginsPage.install.cancel'),
       destructive: true,
     }))) return;
-    onInstall(preview, provider && allow ? authorizable : undefined, named && ticks ? vaultConsent(named, ticks) : undefined, childExecConsent(children, allowedChildren), childVaultConsent(children, tickedChildren));
+    onInstall(
+      preview, provider && allow ? authorizable : undefined, named && ticks ? vaultConsent(named, ticks) : undefined,
+      childExecConsent(children, allowedChildren), childVaultConsent(children, tickedChildren),
+      spawnTickable(preview.spawn) && allowSpawn,
+    );
   };
   const SignatureIcon = signature.tone === 'ok' ? ShieldCheck : signature.tone === 'danger' ? ShieldX : ShieldAlert;
   const inserts = [...preview.slots, ...(preview.route ? [preview.route] : [])];
@@ -305,6 +320,8 @@ export function PluginInstallDialog({
             )}
 
             {provider && <ProviderInstallConsent provider={provider} authorizable={authorizable} allow={allow} busy={busy} onAllow={setAllow} />}
+
+            {preview.spawn && <PluginSpawnConsent spawn={preview.spawn} allow={allowSpawn} busy={busy} onAllow={setAllowSpawn} />}
 
             <PluginInstallChildren
               items={children}

@@ -59,7 +59,7 @@
       "open": "Mission still open, nothing running: no process, or no finished turn yet.",
       "interrupted": "Cut before the end: {reason}."
     },
-    "reason": { "rate_limit": "account usage limit reached", "exhausted": "account out of credit", "backend_unavailable": "backend unavailable", "overloaded": "model overloaded", "request_refused": "request refused by the provider", "permission_denied": "permission denied", "killed": "process killed", "stopped": "stopped by hand", "timeout": "turn silent too long", "turn_budget": "turn budget reached", "tool_loop": "same tool call repeated", "crash": "unexpected stop", "unknown": "unknown cause" },
+    "reason": { "rate_limit": "account usage limit reached", "exhausted": "account out of credit", "backend_unavailable": "backend unavailable", "overloaded": "model overloaded", "request_refused": "request refused by the provider", "permission_denied": "permission denied", "killed": "process killed", "stopped": "stopped by hand", "timeout": "turn silent too long", "turn_budget": "turn budget reached", "tool_loop": "same tool call repeated", "step_limit": "tool call limit reached", "token_budget": "token budget reached", "crash": "unexpected stop", "unknown": "unknown cause" },
     "pendingMessages": "{count, plural, one {# message} other {# messages}} waiting in the inbox",
     "openDeliveries": "{count, plural, one {# request} other {# requests}} not answered yet"
   },

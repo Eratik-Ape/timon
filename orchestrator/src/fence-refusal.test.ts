@@ -144,6 +144,26 @@ test('a refusal in a CLI\'s output is the fence\'s only when the policy refuses 
   assert.equal(fenceRefusalInOutput(`permission denied: ${join(PROJECT, 'a')}`, p, { osAllows: yes }), null, 'the fence opens the working folder');
 });
 
+test('no write refusal is inferred from a path that merely shares a line with the words (#424)', POSIX_ONLY, () => {
+  const p = policy();
+  const yes = () => true;
+  const outside = join(HOME, 'other-repo', 'doc.md');
+  // A search hit quoting the words: the path is the file searched, not a refused one.
+  assert.equal(fenceRefusalInOutput(`${outside}:32:- Permission denied is what the fence says`, p, { osAllows: yes }), null);
+  // One JSON line carrying another mission's text: a real refusal of that mission, plus paths it read.
+  const json = JSON.stringify({ text: `read ${outside} then cat: ${join(HOME, 'other-repo', 'x')}: ok`, trace: 'bash failed: Permission denied' });
+  assert.equal(fenceRefusalInOutput(json, p, { osAllows: yes }), null);
+  assert.equal(fenceRefusalInOutput(`Permission denied while reading the notes in ${outside}`, p, { osAllows: yes }), null);
+  // The output of a command that only reads cannot be a refused write.
+  const dotfile = join(HOME, '.gitconfig');
+  const line = `fatal: could not lock config file ${dotfile}: Operation not permitted`;
+  assert.deepEqual(fenceRefusalInOutput(line, p, { osAllows: yes }), { path: dotfile, access: 'write' });
+  assert.equal(fenceRefusalInOutput(line, p, { osAllows: yes, readOnly: true }), null);
+  // A refused read still counts for a read-only command.
+  const token = join(TH, 'daemon-token');
+  assert.deepEqual(fenceRefusalInOutput(`cat: ${token}: Permission denied`, p, { osAllows: yes, readOnly: true }), { path: token, access: 'read' });
+});
+
 test('the structured refusal: Timon home and credentials are never grantable, the rest is', () => {
   const p = policy();
   const base = { stage: 'run' as const, policy: p, mechanism: 'seatbelt' as const, missionId: MISSION, agent: 'a', backend: 'codex', timonHome: TH, home: HOME };

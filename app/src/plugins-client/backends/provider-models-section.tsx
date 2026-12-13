@@ -47,10 +47,22 @@ export function withVisibility(list: ModelList, slug: string, hidden: boolean): 
   return { models, defaultModel: kept?.slug ?? models.find((model) => !model.hidden)?.slug ?? null };
 }
 
-/** Every model shown, or every one hidden ("Hide all" leaves the selectors nothing of this provider). */
-export function withAllVisibility(list: ModelList, hidden: boolean): ModelList {
-  const models = list.models.map((model) => ({ ...model, hidden }));
-  return { models, defaultModel: hidden ? list.defaultModel : list.defaultModel ?? models[0]?.slug ?? null };
+/**
+ * "Show all" or "Hide all": every model the search shows (`among`), or every
+ * model without a search. The default model is never hidden: the daemon
+ * refuses a default nobody can pick, and hiding it would have failed the
+ * whole action. It stays visible and `keptDefault` names it, for the page to
+ * say why. Showing models never moves the default; with none, the first model
+ * shown becomes it.
+ */
+export function withAllVisibility(list: ModelList, hidden: boolean, among?: ReadonlySet<string>): { next: ModelList; keptDefault: string | null } {
+  const touched = (slug: string): boolean => !among || among.has(slug);
+  const kept = hidden && list.defaultModel !== null && touched(list.defaultModel) ? list.defaultModel : null;
+  const models = list.models.map((model) => (touched(model.slug) && model.slug !== kept ? { ...model, hidden } : model));
+  return {
+    next: { models, defaultModel: list.defaultModel ?? models.find((model) => !model.hidden)?.slug ?? null },
+    keptDefault: kept !== null && list.models.some((model) => model.slug === kept) ? kept : null,
+  };
 }
 
 export function ProviderModelsSection(): ReactElement | null {
@@ -106,8 +118,6 @@ function BackendModels({ backend, protocols, query, onQuery, searchable, titled,
       await patchBackend(backend.id, modelsPayload({ ...draft, ...next }));
       settle();
       if (success) toast.success(success);
-      await onSaved();
-      return true;
     } catch (err) {
       reset();
       toast.error(err instanceof Error ? err.message : String(err));
@@ -115,6 +125,10 @@ function BackendModels({ backend, protocols, query, onQuery, searchable, titled,
     } finally {
       setBusy(false);
     }
+    // The draft already shows what was saved: the switches are free again at
+    // once, and the lists catch up behind them.
+    void onSaved();
+    return true;
   };
 
   const saveList = async (): Promise<void> => {
@@ -122,8 +136,17 @@ function BackendModels({ backend, protocols, query, onQuery, searchable, titled,
   };
 
   const list: ModelList = { models: draft.models, defaultModel: draft.defaultModel };
-  const allShown = shown === total;
   const visible = draft.models.filter((model) => modelMatches(model, query));
+  // Show all / Hide all act on what the search shows, the whole list without one.
+  const allShown = visible.every((model) => !model.hidden);
+
+  const setAllVisibility = async (): Promise<void> => {
+    const { next, keptDefault } = withAllVisibility(list, allShown, query.trim() ? new Set(visible.map((model) => model.slug)) : undefined);
+    const changed = next.models.some((model, index) => !!model.hidden !== !!draft.models[index]?.hidden);
+    if (changed && !(await commit(next))) return;
+    const kept = keptDefault ? draft.models.find((model) => model.slug === keptDefault) : undefined;
+    if (kept) toast.info(t('providerPage.models.defaultKept', { name: kept.label || kept.slug }));
+  };
   const editedModel = editing === null ? null : draft.models.find((model) => model.slug === editing) ?? { slug: '', label: '' };
 
   return (
@@ -131,9 +154,9 @@ function BackendModels({ backend, protocols, query, onQuery, searchable, titled,
       <ProviderSettingRow
         title={<span data-models-count>{t('providerPage.models.count', { shown, total })}</span>}
         status={titled ? backend.label : null}
-        action={!listing && total > 0 ? (
+        action={!listing && visible.length > 0 ? (
           <Button type="button" size="sm" variant="ghost" className="h-8 text-xs" disabled={busy}
-            onClick={() => void commit(withAllVisibility(list, allShown))}>
+            onClick={() => void setAllVisibility()}>
             {t(allShown ? 'providerPage.models.hideAll' : 'providerPage.models.showAll')}
           </Button>
         ) : null}

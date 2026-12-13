@@ -397,6 +397,8 @@ A `code` task can also be **Done** without its merge: its review or its merge ne
 
 From a terminal, `timon task mark-merged TASK_ID --sha SHA [--comment TEXT]` does the same for a blocked task or a done one.
 
+A pull request merged with **squash** leaves no commit of the task's branch in the base. Timon accepts it all the same when merging the branch into the base would change nothing, that is when the base already holds everything the branch changed; a branch with a commit the squash did not carry, or whose empty history changes nothing, is still refused. The same check lets the automatic cleanup reclaim the worktree and branch of such a task.
+
 Timon refuses a commit that your local copy of the repository has and that is not in the task's base branch. A commit it does not have yet (a pull request merged on GitHub and not fetched) is accepted and noted as not verified in the task's comment.
 
 ## A task waiting on you

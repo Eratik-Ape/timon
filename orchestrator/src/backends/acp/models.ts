@@ -54,10 +54,10 @@ const LEVELS_BUDGET_MS = 10_000;
  */
 const ANSWER_TTL_MS = 12 * 60 * 60 * 1000;
 
-/** Most ids handed to the catalogue. One agent listed 83; a menu that long is
- *  not one anybody chooses from, and an agent that lists thousands must not
- *  fill the catalogue. Ids the profile itself names are never cut. */
-export const MAX_DISCOVERED_MODELS = 60;
+/** Most ids handed to the catalogue: a guard against an absurd list, not a
+ *  menu size (an agent listed 83, and the picker has a search field). A cut is
+ *  logged. Ids the profile itself names are never cut. */
+export const MAX_DISCOVERED_MODELS = 1000;
 const MAX_ID_CHARS = 200;
 
 /** JSON-RPC "method not found". */
@@ -104,6 +104,7 @@ function usable(id: unknown): id is string {
 export function selectModels(ids: readonly unknown[], keep: readonly string[] = [], max = MAX_DISCOVERED_MODELS): string[] {
   const all = [...new Set(ids.filter(usable))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   if (all.length <= max) return all;
+  console.warn(`[acp] the agent listed ${all.length} models; keeping ${max}`);
   const kept = new Set(keep.filter((id) => all.includes(id)).slice(0, max));
   const chosen = new Set(kept);
   for (const id of all) {

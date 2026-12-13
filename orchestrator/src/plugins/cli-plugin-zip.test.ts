@@ -154,3 +154,31 @@ test('with --yes the zip is installed from the plugins folder, and its code neve
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('starting missions is never implied by --yes; --approve-spawn writes it into pluginPolicy.spawn.approved', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'timon-cli-zip-'));
+  const work = mkdtempSync(join(tmpdir(), 'timon-cli-zip-src-'));
+  const approved = (): unknown => {
+    try {
+      return (JSON.parse(readFileSync(join(home, 'timon.config.json'), 'utf8')) as { pluginPolicy?: { spawn?: { approved?: unknown } } }).pluginPolicy?.spawn?.approved;
+    } catch { return undefined; }
+  };
+  const spawner = (n: number): string => pluginZip(work, n, {
+    timon: { id: `acme-zip-demo-${n}`, apiVersion: 1, kind: 'behavior', permissions: ['missions:spawn'] },
+  });
+  try {
+    mkdirSync(join(home, 'plugins'), { recursive: true });
+    const quiet = await runTimon(['plugin', 'add', spawner(4), '--yes'], home);
+    assert.equal(quiet.code, 0, quiet.stderr);
+    assert.match(quiet.stdout, /missions: NOT allowed/);
+    assert.equal(approved(), undefined, '--yes alone writes nothing');
+
+    const loud = await runTimon(['plugin', 'add', spawner(5), '--yes', '--approve-spawn'], home);
+    assert.equal(loud.code, 0, loud.stderr);
+    assert.match(loud.stdout, /missions: allowed \(pluginPolicy\.spawn\.approved\), at most 5 per 60 min/);
+    assert.deepEqual(approved(), ['acme-zip-demo-5']);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(work, { recursive: true, force: true });
+  }
+});

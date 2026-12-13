@@ -11,7 +11,7 @@
  * profiles themselves are in `profiles.js`. Pi has a plugin of its own (`provider-pi`).
  */
 import { join } from 'node:path'
-import { ACP_AGENTS, ACP_SUPPORTED_MODES, antigravityReadings } from './agents.js'
+import { ACP_AGENTS, ACP_SUPPORTED_MODES, antigravityLaunchArgs, antigravityReadings } from './agents.js'
 import { ANTIGRAVITY_PROFILE, HERMES_PROFILE, OPENCODE_PROFILE } from './profiles.js'
 
 export const name = 'provider-acp'
@@ -82,6 +82,16 @@ export function systemKeychainOpen(ctx, platform = process.platform) {
 }
 
 /**
+ * The `skipPermissions` setting, off unless a person turned it on from the Antigravity provider page, read at
+ * each launch. Anything but an explicit `true` is off.
+ *
+ * @param {import('@timon-ai/sdk/provider').ProviderPluginContext} ctx
+ */
+export function skipPermissionsOn(ctx) {
+  return ctx.settings.get('skipPermissions') === true
+}
+
+/**
  * Antigravity's definition: its quota reading and its sign-in check, which share that reading
  * (`antigravityReadings`), and the fence opening Unix sockets to its launches once a person allowed the
  * keychain (`PermissionStrategy.fenceUnixSockets`). The core then tells the row that nothing refuses them
@@ -118,7 +128,10 @@ export function withSupportedModes(definition) {
 export function apply(ctx) {
   const { acp } = ctx.provider.runtime
   for (const agent of ACP_AGENTS) {
-    const definition = withSupportedModes(acp.defineProvider(ctx.provider, agent))
+    const spec = agent.id === 'antigravity'
+      ? { ...agent, launchArgs: (spawn) => antigravityLaunchArgs(spawn, skipPermissionsOn(ctx)) }
+      : agent
+    const definition = withSupportedModes(acp.defineProvider(ctx.provider, spec))
     // Only Antigravity reports a quota; the row has no field for it (`agents.js`).
     if (agent.id === 'antigravity') ctx.provider.registerProvider(withAntigravityKeychain(ctx, definition))
     else if (agent.id === 'opencode') ctx.provider.registerProvider(withOpencodeStateFolders(definition, ctx.provider.scratch))

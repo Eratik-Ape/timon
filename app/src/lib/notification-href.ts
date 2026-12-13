@@ -41,8 +41,21 @@ export function notificationHref(n: NotificationLinkFields, viewer: Notification
   // The program to authorise is in the Program section, which only the full level is shown.
   if (launch && viewer.providers !== undefined && viewer.providers !== 'full') return null;
   if (launch) return `/?settings=${encodeURIComponent('models/backends')}&provider=${encodeURIComponent(launch[1]!)}`;
+  const spawn = n.anchor ? PLUGIN_SPAWN_ANCHOR.exec(n.anchor) : null;
+  if (spawn) return pluginSheetHref(spawn[1]!);
   return null;
 }
+
+/** The gallery with one plugin's sheet open (`PluginsClient` reads `plugin`). */
+export function pluginSheetHref(pluginId: string): string {
+  return `/plugins?plugin=${encodeURIComponent(pluginId)}`;
+}
+
+/**
+ * A plugin refused a mission, or past its quota (`plugin-spawn:<id>`): the card
+ * opens the plugin's sheet in the gallery, whose "Start missions" right allows it.
+ */
+const PLUGIN_SPAWN_ANCHOR = /^plugin-spawn:(.+)$/;
 
 /**
  * A new outbound host for a mission (`egress:<mission>`, TODO #590): the

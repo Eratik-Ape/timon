@@ -20,6 +20,10 @@
  * as one, gets an "App" section whose action swaps the sheet for "Install as
  * an app", the same way: one dialog, a way back, and Escape or the close
  * button step back to the sheet before they close it.
+ *
+ * An installed plugin's rights (starting missions, HTTP hosts, MCP servers),
+ * for a superadmin: where each stands, what starting missions spends, and the
+ * one gesture that allows or withdraws it (`plugin-permissions/rights-section`).
  */
 import { useCallback, useEffect, useState } from 'react';
 import { Blocks, ChevronLeft } from 'lucide-react';
@@ -38,6 +42,7 @@ import { Switch } from '@/components/ui/switch';
 import { PluginKindBadge } from '@/components/plugin-kind-badge';
 import { PluginSettingsFold } from '@/components/plugin-settings-fold';
 import { PluginTeamInstallations, PluginTeamMembers } from '@/components/plugin-team-installations';
+import { PluginRightsSection } from '@/components/plugin-permissions/rights-section';
 import { TeamAvatars } from '@/components/team-avatars';
 import { VoiceDestinationLines } from '@/components/dictation/voice-destination-lines';
 import { StandaloneInstallSection, useStandaloneInstallView } from '@/components/standalone-install/standalone-install-section';
@@ -129,7 +134,7 @@ export function PluginDetailDialog({
           )
           : <PluginMediaCarousel slides={slides} iconUrl={current.iconUrl ?? null} />}
 
-        <ScrollArea className="max-h-[min(55vh,480px)]">
+        <ScrollArea className="max-h-[min(55vh,480px)] bg-background">
           <div className="flex flex-col gap-4 p-6 pt-5">
             {parent && (
               <button
@@ -177,6 +182,8 @@ export function PluginDetailDialog({
                 {current.description ?? (backendOnly ? t('pluginsPage.backendHint') : current.label)}
               </DialogDescription>
             </DialogHeader>
+
+            {open && current.enabled !== null && /^[a-z0-9-]{3,40}$/.test(current.id) && <PluginRightsSection plugin={current} />}
 
             {children.length > 0 && (
               <section className="space-y-2">

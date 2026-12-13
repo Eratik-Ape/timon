@@ -37,6 +37,14 @@ With several accounts, a restricted role sees a card of the chat's columns only 
 
 A page plugin can offer to become an app of your computer: a window of its own, with its own name and icon in the Start menu, the applications menu or the Dock. Its sheet then shows an **App** row; **Install** opens a dialog where you choose the app's name and logo, drawn by an agent or imported, with a preview at every size. Once it is installed, **Manage** on the same row opens it, updates its name or logo, repairs its launcher or uninstalls it. The desktop app is needed to install one; a browser can only open an installed app in a tab. See [Install a plugin as an app](standalone-apps.md).
 
+## Review a plugin permission request
+
+A signed-in superadmin can open the installed plugin's details in **Plugins** and choose **Allow** on a pending row under **Rights**. The notification of a refused mission opens those details. For mission spawning and MCP attachment requests, **Allow** is also available on the notification. The dialog shows the plugin name and ID, its signature status, the scope, and the reason. An outbound HTTP request identifies the host or wildcard. An MCP attachment request identifies the agent and the exact server URL. When the plugin supplies a reason, the dialog labels it as text written by the plugin.
+
+Choose **Allow** in the dialog to save the permission and apply it immediately. Retry the original operation after approval. **Refuse** closes the request without changing the configuration. The refusal lasts until Timon restarts or the plugin is removed or replaced. **Cancel** leaves the request pending. See [Plugin permissions](../plugins/permissions.md#operator-policy) for the limits that still apply.
+
+After MCP approval, new missions for the selected agent can use the remote server's tools. To remove an individual approval or attachment, use **Withdraw** on its row. See [View or withdraw a plugin's rights](../plugins/permissions.md#view-or-withdraw-a-plugins-rights).
+
 ## Team packs
 
 A team pack brings a whole team of agents. The **Team** filter lists them; a pack's card names its agents and the projects it is installed in. Turning one on for the first time opens its assistant on the **Agents** page: see [Add a team](import-agents.md#add-a-team).
@@ -60,6 +68,8 @@ An archive can be:
 Timon refuses an archive larger than 25 MB, one that unpacks to more than 200 MB or 10,000 files, one that holds links or tries to write outside its folder, one with a file name Windows refuses (`CON`, `aux.txt`, a `:` in a name, a name ending with a dot or a space — refused on every OS, since a plugin must install on all three), and a `.zip` that is password-protected, split into several parts, or in the zip64 format. The message on screen says which.
 
 Timon reads the package without running any of it and opens its sheet: name, version, author, kind, the permissions it asks for, where it plugs in, and its signature status — **Verified signature**, **Unsigned** (with whether it would load on this installation, see [Developer mode](#developer-mode-load-unsigned-plugins)) or **Altered package**. An altered package, or one whose manifest Timon cannot use, cannot be installed.
+
+A plugin that starts missions has a **Start missions** block on its sheet: each mission uses this machine's AI subscriptions, within a limit every plugin shares (5 missions per hour by default). A plugin signed by its publisher is already allowed. For an unsigned one, tick **Allow it to start missions** to allow it with the install; left unticked, its first mission is refused and a notification asks you, with **Allow** on it. Once installed, the plugin's own sheet lists it under **Rights**, on a **Start missions** row with **Allow** or **Withdraw**, and that notification opens the sheet ([Review a plugin permission request](#review-a-plugin-permission-request)). See [Allowing an unsigned plugin to start missions](../plugins/permissions.md#allowing-an-unsigned-plugin-to-start-missions).
 
 Nothing is installed until you click **Install** on that sheet. Read the disclaimer above the button: third-party plugins are not made, reviewed or guaranteed by Timon, and Timon is not responsible for what they do. Once installed, a plugin runs inside Timon with the rights of your account, so only install plugins from authors you trust.
 
@@ -104,7 +114,7 @@ Drop a plugin folder or `.tgz` archive into the plugins folder and it is listed 
 timon plugin add ./my-plugin
 ```
 
-`timon plugin add` takes a folder, a `.tgz` or `.zip` archive, or an npm package name, and asks for confirmation before activating. Host plugins run inside the daemon process. See [Testing and installation](../plugins/testing.md) for signature and developer-mode requirements.
+`timon plugin add` takes a folder, a `.tgz` or `.zip` archive, or an npm package name, and asks for confirmation before activating. A plugin that starts missions gets a second question, **Allow it to start missions?**; `--approve-spawn` answers yes from a script, and `--yes` alone never does. Host plugins run inside the daemon process. See [Testing and installation](../plugins/testing.md) for signature and developer-mode requirements.
 
 Removing a widget from a layout is different from disabling its plugin: the widget palette can restore a removed card, while an unavailable plugin cannot render it. Themes must also be selected in Appearance before their palette is used.
 

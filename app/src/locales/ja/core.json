@@ -2264,6 +2264,7 @@
       "title": "チャットの外観",
       "flatBubbles": "フラットな吹き出し (枠線なし)",
       "flatInput": "フラットな入力欄 (枠線なし)",
+      "showTitle": "会話のタイトル",
       "toolCalls": "ツール呼び出し",
       "enterWhileWorking": "エージェントの作業中に Enter を押したとき",
       "enterWhileWorkingMode": {

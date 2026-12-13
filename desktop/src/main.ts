@@ -126,7 +126,7 @@ import { forgetInstalledUpdate, takeInstalledUpdate, updatePercentText, updateSt
 import { aboutCopy, readThirdPartyNotices, registerAboutIpc, thirdPartyNoticesPath } from './about.js';
 import { showAboutWindow } from './about-window.js';
 import { appMenuTemplate, newWindowCopy, newWindowShortcut } from './app-menu.js';
-import { contextMenuTemplate } from './context-menu.js';
+import { contextMenuTemplate, type LinkActions } from './context-menu.js';
 import { launchedOtherBuild, shellBuild, staleShellCopy, type LaunchData } from './shell-build.js';
 import { shellLocalesDir, shellText, useShellLocales } from './shell-i18n.js';
 import { REINSTALL_URL, checkRuntime, describeRuntimeProblem, incompleteInstallDialog, runtimeDir, type RuntimeProblem } from './runtime-integrity.js';
@@ -731,7 +731,7 @@ function createPage(record: AppWindow, machineId: string | null, url: string): P
   });
   // Electron has no right-click menu of its own: without this one, a field cannot be pasted into with the mouse.
   contents.on('context-menu', (_event, params) => {
-    const items = contextMenuTemplate(params, contents, uiLocale());
+    const items = contextMenuTemplate(params, contents, uiLocale(), pageLinkActions(contents));
     if (items.length > 0) Menu.buildFromTemplate(items).popup({ window: w });
   });
   // A document with unsaved changes holds the page (TIM-0128). Electron would
@@ -1390,6 +1390,22 @@ function refreshTray(cfg: DesktopConfig, uiUrl: string): void {
 /** The OS's languages, most preferred first; `getLocale` closes the list on systems that report none. */
 function systemLanguages(): string[] {
   return [...app.getPreferredSystemLanguages(), app.getLocale()];
+}
+
+/** What a link's menu items do in the system browser and the clipboard; the same filter as a left click. */
+function systemLinkActions(): LinkActions {
+  return {
+    openExternal: (url) => { const external = externalUrl(url); if (external) void shell.openExternal(external); },
+    copyText: (text) => clipboard.writeText(text),
+  };
+}
+
+/** The interface's pages own the built-in browser panel and the mission's profile: the page opens and navigates it. */
+function pageLinkActions(contents: Electron.WebContents): LinkActions {
+  return {
+    ...systemLinkActions(),
+    openInTimonBrowser: (url) => { if (!contents.isDestroyed()) contents.send('timon:open-in-timon-browser', { url }); },
+  };
 }
 
 /** The language of the shell's words: the app's choice, else the OS's. */
@@ -2352,7 +2368,7 @@ function createStandaloneWindows(): StandaloneWindows {
     openInTimon: openTimonAt,
     openExternal: (url) => { void shell.openExternal(url); },
     locale: uiLocale,
-    contextMenu: (params, contents) => contextMenuTemplate(params, contents, uiLocale()),
+    contextMenu: (params, contents) => contextMenuTemplate(params, contents, uiLocale(), systemLinkActions()),
     onKey: (input, contents) => {
       const zoom = zoomShortcut(input, process.platform);
       if (zoom) { applyUiZoom(stepUiZoom(currentUiZoom, zoom), true); return true; }

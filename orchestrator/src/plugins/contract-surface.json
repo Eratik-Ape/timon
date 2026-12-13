@@ -1,5 +1,5 @@
 {
-  "apiVersion": 30,
+  "apiVersion": 31,
   "members": {
     "accountProvider": {
       "type": "object",
@@ -1018,6 +1018,11 @@
       "type": "array",
       "since": 1
     },
+    "permissions.request": {
+      "type": "function",
+      "arity": 1,
+      "since": 26
+    },
     "permissionSource": {
       "type": "object",
       "since": 15
@@ -1951,6 +1956,25 @@
       "type": "function",
       "arity": 2,
       "since": 1
+    },
+    "storage.secrets": {
+      "type": "object",
+      "since": 31
+    },
+    "storage.secrets.delete": {
+      "type": "function",
+      "arity": 1,
+      "since": 31
+    },
+    "storage.secrets.get": {
+      "type": "function",
+      "arity": 1,
+      "since": 31
+    },
+    "storage.secrets.set": {
+      "type": "function",
+      "arity": 2,
+      "since": 31
     },
     "system": {
       "type": "object",

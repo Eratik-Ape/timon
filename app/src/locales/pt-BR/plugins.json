@@ -374,6 +374,19 @@
       "uploadArchive": "Enviar um arquivo deste computador…",
       "hintRemote": "Uma pasta de plugin ou seu arquivo .tgz ou .zip na máquina à qual esta janela está conectada, ou um arquivo enviado deste computador. Você verá os detalhes dele antes de qualquer instalação."
     },
+    "spawn": {
+      "title": "Iniciar missões",
+      "lead": "Cada missão que ele inicia usa as assinaturas de IA deste computador.",
+      "quota": "No máximo {max, plural, one {# missão} other {# missões}} a cada {minutes} min, o limite comum a todos os plugins.",
+      "allow": "Permitir que ele inicie missões",
+      "allowHint": "Sem marcar, a primeira missão é recusada e um cartão pergunta a você. Você pode permitir depois na página de detalhes.",
+      "state": {
+        "approved": "Pode iniciar missões",
+        "signed": "Permitido pela assinatura do editor",
+        "denied": "Recusado em timon.config.json (pluginPolicy.spawn.denied)",
+        "none": "Não permitido: suas missões são recusadas"
+      }
+    },
     "team": {
       "unsigned": "Sem assinatura",
       "unsignedNote": "Este pacote não está assinado: o autor não é verificado. Ele não contém código; leia os textos dos agentes antes de instalá-lo.",

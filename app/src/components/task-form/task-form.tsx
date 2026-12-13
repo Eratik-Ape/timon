@@ -158,6 +158,19 @@ function TaskForm({ host }: { host: TaskFormValue }): ReactElement {
   const fallbackPick = fallbackNever ? null : taskModelPick(catalog, form.fallback_backend_override, form.fallback_model_override);
   const target = { agent: form.agent_name, project: agent?.project };
 
+  // Ticking a box of the preview. On an existing task it is saved at once, with
+  // the stored fields and the description as it reads now: the other unsaved
+  // edits of the form wait for their own Save.
+  const toggleTask = (next: string) => {
+    update('description', next);
+    if (!isEdit) return;
+    setSaving(true);
+    void host.submit(buildBody({ ...buildInitial(task, host.defaultAgent, host.agents), description: next }, 'edit')).then((result) => {
+      setSaving(false);
+      if (!result.ok) toast.error(t('taskForm.toast.saveFailed', { error: result.error }));
+    });
+  };
+
   // ── Submit ───────────────────────────────────────────────────────────────
   async function submit(e: { preventDefault(): void }) {
     e.preventDefault();
@@ -534,7 +547,7 @@ function TaskForm({ host }: { host: TaskFormValue }): ReactElement {
             {isEdit && task.worktree_path && canDetachWorktree(task) && (
               <WorktreeDetachSection taskId={task.id} path={task.worktree_path} branch={task.branch_name} onDetached={host.finish} />
             )}
-            <DescriptionField id={ids.description} value={form.description} onChange={(v) => update('description', v)} />
+            <DescriptionField id={ids.description} value={form.description} onChange={(v) => update('description', v)} onToggleTask={toggleTask} taskBoxesDisabled={saving} />
             {isEdit && task.done_comment && (
               <Field label={t('taskForm.report')}>
                 <p data-task-report="" className={cn('whitespace-pre-wrap rounded-lg px-3.5 py-2.5 text-[13px] text-foreground/90', PAPER_CLASS)}>{task.done_comment}</p>

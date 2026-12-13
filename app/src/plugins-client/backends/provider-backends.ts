@@ -47,8 +47,40 @@ export async function patchBackend(id: string, body: Record<string, unknown>): P
     });
   } catch {
     throw new Error(t('backendsSettings.errors.unconfirmed'));
+  } finally {
+    // Whatever was being read began before this write landed.
+    readGeneration += 1;
+    inFlight = null;
   }
   if (!res.ok) throw new Error(await backendErrorText(res));
+}
+
+/**
+ * The read in flight, shared: a page's sections all reload on one save and on
+ * one `backends_changed`, and each read used to be a request of its own. A
+ * write drops it (`patchBackend`): a read that started before a save must not
+ * answer for after it.
+ */
+let inFlight: Promise<Listing | null> | null = null;
+let readGeneration = 0;
+
+/** The management list, read once for every section that asks meanwhile; `null` when refused. */
+export function readManagedBackends(): Promise<Listing | null> {
+  if (inFlight) return inFlight;
+  const generation = ++readGeneration;
+  inFlight = (async () => {
+    try {
+      const res = await fetch(MANAGE_API, { cache: 'no-store' });
+      // Refused: the page already says only an administrator sees providers.
+      if (res.status === 401 || res.status === 403) return null;
+      if (!res.ok) throw new Error(await backendErrorText(res));
+      return await res.json() as Listing;
+    } finally {
+      // A newer read may already be the shared one: only this read's own slot is cleared.
+      if (readGeneration === generation) inFlight = null;
+    }
+  })();
+  return inFlight;
 }
 
 export function useProviderBackends(ids: readonly string[]): {
@@ -61,11 +93,8 @@ export function useProviderBackends(ids: readonly string[]): {
 
   const reload = useCallback(async () => {
     try {
-      const res = await fetch(MANAGE_API, { cache: 'no-store' });
-      // Refused: the page already says only an administrator sees providers.
-      if (res.status === 401 || res.status === 403) return;
-      if (!res.ok) throw new Error(await backendErrorText(res));
-      const body = await res.json() as Listing;
+      const body = await readManagedBackends();
+      if (!body) return;
       const order = wanted.split('\n');
       setListing({
         backends: (body.backends ?? []).filter((backend) => order.includes(backend.id) && editable(backend))

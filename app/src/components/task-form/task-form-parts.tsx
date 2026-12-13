@@ -9,10 +9,11 @@
  */
 
 import { useAgentLabels } from '@/lib/agent-label';
-import { useEffect, useId, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type ComponentType, type KeyboardEvent, type ReactNode } from 'react';
 import { Check, ChevronDown, Eye, Pencil, Search } from 'lucide-react';
 import { AnchoredPopover } from '@/components/anchored-popover';
 import { cn } from '@/lib/utils';
+import { toggleTaskItem } from '@/lib/markdown-task-list';
 import { t } from '@/lib/i18n';
 import { mdToSafeHtml } from '@/lib/markdown';
 import { AgentAvatar, agentIdentity } from '@/components/agent-avatar';
@@ -60,11 +61,38 @@ export function ChoiceButton({ pressed, onClick, children, className, style }: {
 // ─── Description ────────────────────────────────────────────────────────────
 
 /** The description, written in Markdown and previewed through the chat's sanitised renderer. */
-export function DescriptionField({ id, value, onChange }: { id: string; value: string; onChange: (value: string) => void }) {
+export function DescriptionField({ id, value, onChange, onToggleTask, taskBoxesDisabled = false }: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+  /** Called with the new source when a person ticks a `- [ ]` box of the preview. */
+  onToggleTask?: (next: string) => void;
+  /** Keeps the preview's boxes inert (a save in flight). */
+  taskBoxesDisabled?: boolean;
+}) {
+  const previewRef = useRef<HTMLDivElement>(null);
   // A stored description opens as it reads; an empty one opens ready to write.
   const [preview, setPreview] = useState(() => value.trim() !== '');
   // The same pipe as the chat bubbles: marked, then DOMPurify — never raw HTML.
   const html = useMemo(() => (preview && value.trim() ? mdToSafeHtml(value) : ''), [preview, value]);
+  // The renderer draws its boxes disabled (a chat message must not be edited
+  // by a click); here the source is the person's own, so they come alive.
+  useEffect(() => {
+    const boxes = previewRef.current?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    boxes?.forEach((box) => {
+      box.disabled = !onToggleTask || taskBoxesDisabled;
+      box.style.cursor = box.disabled ? '' : 'pointer';
+    });
+  }, [html, onToggleTask, taskBoxesDisabled]);
+  const onPreviewChange = (e: ChangeEvent<HTMLDivElement>) => {
+    const box = e.target;
+    if (!onToggleTask || !(box instanceof HTMLInputElement) || box.type !== 'checkbox' || !previewRef.current) return;
+    const index = Array.from(previewRef.current.querySelectorAll('input[type="checkbox"]')).indexOf(box);
+    const next = index < 0 ? null : toggleTaskItem(value, index);
+    // Not found in the source (raw HTML, say): put the box back as it was.
+    if (next === null) { box.checked = !box.checked; return; }
+    onToggleTask(next);
+  };
   return (
     <Field
       label={t('taskForm.description')}
@@ -94,7 +122,7 @@ export function DescriptionField({ id, value, onChange }: { id: string; value: s
       {preview ? (
         html ? (
           // `chat-bubble` carries the rendered Markdown's typography (globals.css).
-          <div data-task-description-preview="" className={cn('chat-bubble min-h-[12rem] rounded-lg px-3.5 py-2.5 text-[13px] [&_h1]:text-[15px] [&_h2]:text-[14px] [&_h3]:text-[13px]', PAPER_CLASS)} dangerouslySetInnerHTML={{ __html: html }} />
+          <div ref={previewRef} onChange={onPreviewChange} data-task-description-preview="" className={cn('chat-bubble min-h-[12rem] rounded-lg px-3.5 py-2.5 text-[13px] [&_h1]:text-[15px] [&_h2]:text-[14px] [&_h3]:text-[13px]', PAPER_CLASS)} dangerouslySetInnerHTML={{ __html: html }} />
         ) : (
           <p className={cn('min-h-[12rem] rounded-lg px-3.5 py-2.5 text-[13px] text-muted-foreground', PAPER_CLASS)}>{t('taskForm.previewEmpty')}</p>
         )

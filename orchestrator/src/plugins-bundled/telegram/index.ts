@@ -89,7 +89,7 @@ export function envOf(cfg: TimonConfig, worker: Worker): NodeJS.ProcessEnv {
     TIMON_HOME,
     ...(worker === 'telegram-poll'
       ? { APP_URL: `http://127.0.0.1:${cfg.app.listen.port}` }
-      : { ORCHESTRATOR_URL: `http://127.0.0.1:${cfg.daemon.listen.port}` }),
+      : { ORCHESTRATOR_URL: `http://127.0.0.1:${cfg.daemon.listen.port}`, TIMON_PUBLIC_URL: cfg.app.publicUrl }),
   };
 }
 

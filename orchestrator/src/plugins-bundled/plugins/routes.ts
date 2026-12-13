@@ -9,6 +9,9 @@
  *   secret generation (shown once), end of a rotation.
  * `/api/plugins/-/install/…` — install from the gallery (`install-routes.ts`).
  * `/api/plugins/-/developer` — the developer-mode switch (`developer-routes.ts`).
+ * `/api/plugins/-/policy/:id`, `/api/plugins/-/rights/:id…`, `/api/plugins/-/permission-requests…` —
+ *   a plugin's operator grants (missions, HTTP hosts, MCP servers): read, allowed,
+ *   withdrawn, requests decided (`permission-routes.ts`).
  *
  * This is not a boundary: anyone who reaches the daemon reads these
  * routes, like the rest of `/api`. They expose what the loader
@@ -23,6 +26,7 @@ import { registerInstallRoutes } from './install-routes.js';
 import { registerDeveloperModeRoutes } from './developer-routes.js';
 import { registerProviderRoutes } from './provider-routes.js';
 import { registerAcpRegistryRoutes } from './acp-registry-routes.js';
+import { registerPluginPermissionRoutes } from './permission-routes.js';
 import { coverRouter } from '../../plugins/covers.js';
 import { readDictationPack } from '../../plugins/dictation-packs.js';
 import { readTeamDocument } from '../../plugins/loader.js';
@@ -95,6 +99,7 @@ export function registerRoutes(router: Router): void {
   registerDeveloperModeRoutes(router);
   registerProviderRoutes(router);
   registerAcpRegistryRoutes(router);
+  registerPluginPermissionRoutes(router);
 
   router.get('/api/plugins', (req, res) => {
     const viewer = viewerFromRequest(req);

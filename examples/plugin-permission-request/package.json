@@ -1,0 +1,25 @@
+{
+  "name": "@timon-ai/plugin-permission-request",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "files": ["lib", "README.md"],
+  "devDependencies": {
+    "@timon-ai/sdk": "^0.31.0"
+  },
+  "timon": {
+    "id": "example-permission-request",
+    "apiVersion": 26,
+    "kind": "behavior",
+    "label": "Permission request example",
+    "description": "Asks for a declared HTTP host and mission spawning, then reports their status.",
+    "permissions": ["http:outbound", "missions:spawn"],
+    "http": {
+      "hosts": [
+        { "host": "status.example.com", "why": "The status service used in this example." }
+      ]
+    }
+  }
+}

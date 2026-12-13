@@ -1894,12 +1894,15 @@ function FormRow({
   children: React.ReactNode;
 }) {
   return (
-    <div className="grid grid-cols-1 gap-2 md:grid-cols-[180px_1fr]">
+    // minmax(0, 1fr) and min-w-0: a plain `1fr` cannot shrink below its
+    // content, so a long unbroken entry (an "Always allowed" shell command)
+    // widened the column and pushed its revoke button out of view.
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-2 md:grid-cols-[180px_minmax(0,1fr)]">
       <div className="leading-tight">
         <div className="text-[12.5px] font-semibold">{label}</div>
         {hint && <div className="mt-0.5 text-[11px] text-muted-foreground/80">{hint}</div>}
       </div>
-      <div>{children}</div>
+      <div className="min-w-0">{children}</div>
     </div>
   );
 }

@@ -28,6 +28,7 @@ import { settingNum } from './settings.js';
 import { purgeShell, unlinkWorktreeLinks } from './worktree-shell.js';
 import { diskGate, diskGateMessage, type DiskGate } from './disk-gate.js';
 import { invalidateGitReads } from './git-read-cache.js';
+import { contentLandedAsync } from './squash-proof.js';
 
 const exec = execFileHost;
 
@@ -664,6 +665,7 @@ async function containedIn(repo: string, sha: string, holders: readonly string[]
     const r = await gitProbe(repo, ['merge-base', '--is-ancestor', sha, target]);
     if (r.code === 0 && !r.timedOut) return 'yes';
     if (r.code !== 1 || r.timedOut) unknown = true;
+    else if (await contentLandedAsync(repo, sha, target)) return 'yes'; // squash-merged: the content is in the holder
     else if (gc) {
       gcNonAncestors.delete(key);
       gcNonAncestors.set(key, Date.now() + GC_NON_ANCESTOR_TTL_MS);

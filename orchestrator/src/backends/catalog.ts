@@ -690,6 +690,25 @@ export function catalogClaimsModel(
   return !!b.slugPrefixes?.some((p) => model.startsWith(p));
 }
 
+/**
+ * Is the model list of `backendId` read from the agent itself (an ACP agent
+ * that announces its models)? Such a list is only what ONE profile of the agent
+ * announced at probe time, so it can be partial or belong to another profile:
+ * absence from it proves nothing. A session protocol (`openSession`) plus a
+ * probe (`discoverModels`) is the test, never a backend name.
+ */
+export function catalogListIsDiscovered(backendId: string | null | undefined): boolean {
+  if (!backendId) return false;
+  const entry = activeProfiles().find((e) => e.profile.id === backendId);
+  return !!entry && typeof entry.dialect.discoverModels === 'function' && typeof entry.dialect.openSession === 'function';
+}
+
+/** A model id that could be a slug: bounded, no whitespace or control characters. */
+export function isPlausibleModelId(model: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return model.length > 0 && model.length <= 200 && !/[\u0000-\u0020\u007f]/.test(model);
+}
+
 export function backendIdForModel(model: string | null | undefined): string | null {
   if (!model) return null;
   const backends = currentBackends();
@@ -703,7 +722,7 @@ export function backendIdForModel(model: string | null | undefined): string | nu
   return null;
 }
 
-function modelIsHidden(id: string, slug: string): boolean {
+export function modelIsHidden(id: string, slug: string): boolean {
   const local = modelPreferences(id)?.models.find((entry) => entry.slug === slug);
   if (local) return !!local.hidden;
   return !!activeProfiles().find((entry) => entry.profile.id === id)?.profile.models.find((entry) => entry.slug === slug)?.hidden;

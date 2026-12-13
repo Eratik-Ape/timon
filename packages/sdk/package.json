@@ -1,6 +1,6 @@
 {
   "name": "@timon-ai/sdk",
-  "version": "0.30.0",
+  "version": "0.31.0",
   "license": "MIT",
   "description": "TypeScript contracts for Timon plugins: the plugin context and manifest, and the types and constants a provider is written against",
   "keywords": [

@@ -12,13 +12,13 @@ const g = (slug: string, daysAgo: number, workspace: string | null = null) => ({
 const workspaces = [ws('studio', ['shop', 'blog']), ws('archive', ['old']), ws('empty', [])];
 const groups = [g('shop', 1), g('blog', 40), g('old', 90), g('loose', 2)];
 
-test('the bar lists the workspaces in order, the empty one too, then To sort, then the resting ones', () => {
+test('the bar lists the workspaces in order, the empty one too, then the resting ones, then To sort last', () => {
   const entries = workspaceBarEntries(buildProjectSections(groups, workspaces, { now: NOW, searching: false }));
   assert.deepEqual(entries.map((e) => [e.key, e.count, e.resting]), [
     ['studio', 2, false],
     ['empty', 0, false],
-    [UNSORTED_SECTION, 1, false],
     ['archive', 1, true],
+    [UNSORTED_SECTION, 1, false],
   ]);
 });
 

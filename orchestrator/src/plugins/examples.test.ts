@@ -26,6 +26,8 @@ const { PluginLoader } = await import('./loader.js');
 const { daemonHost } = await import('./context.js');
 const { attachPluginLoader } = await import('./runtime.js');
 const { registerRoutes } = await import('../plugins-bundled/plugins/routes.js');
+const { pendingPluginPermissionRequests } = await import('./permission-requests.js');
+const { closePluginSpawnCards } = await import('./policy.js');
 const { preserveLastUsage, quotaShouldKeepPolling, readHistory } = await import('../../../examples/plugin-quota-monitor/lib/index.js');
 const { resetClaudeUsageCache } = await import('../../tests/helpers/claude-provider.js');
 
@@ -144,6 +146,21 @@ async function withoutClaudeSession<T>(run: () => Promise<T>): Promise<T> {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test('plugin-permission-request: asks for both approvals on activation', async () => {
+  const pluginId = 'example-permission-request';
+  try {
+    await withExample('plugin-permission-request', '@timon-ai/plugin-permission-request', async () => {
+      const requests = pendingPluginPermissionRequests().filter((request) => request.pluginId === pluginId);
+      assert.deepEqual(requests.map(({ scope, reason }) => ({ scope, reason })), [
+        { scope: { kind: 'http:outbound', host: 'status.example.com' }, reason: 'Read the status service for a project report.' },
+        { scope: { kind: 'missions:spawn' }, reason: 'Start an agent to prepare the project report.' },
+      ]);
+    });
+  } finally {
+    await closePluginSpawnCards(pluginId);
+  }
+});
 
 test('plugin-quota-monitor: the trend only carries the backends the caller can see (TODO #330)', async () => {
   // The plugin's storage is shared by every user; Bob's account must not

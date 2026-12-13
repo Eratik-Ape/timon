@@ -1,5 +1,8 @@
 export type ChannelType = 'telegram' | 'webhook' | 'discord';
 
+/** Which notification-centre cards go to the authorised chats: none (default), urgent alerts and action required, or all. */
+export type ForwardNotifications = 'none' | 'urgent' | 'all';
+
 export type TelegramChannelConfig = {
   type: 'telegram';
   bot_token_env: string;
@@ -8,6 +11,7 @@ export type TelegramChannelConfig = {
   api_token_env?: string;
   agent_routing?: Record<string, string>;
   allowed_chat_ids?: number[];
+  forward_notifications?: ForwardNotifications;
 };
 
 export type WebhookChannelConfig = {

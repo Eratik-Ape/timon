@@ -20,7 +20,7 @@
  * pack is set up. A marketplace entry simply finds no document and keeps the
  * generic picture.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Blocks } from 'lucide-react';
 import { PluginDetailDialog } from '@/components/plugin-detail-dialog';
 import { PluginKindBadge } from '@/components/plugin-kind-badge';
@@ -113,10 +113,13 @@ export type PluginCardProps = {
   /** Absent → the card is read-only (marketplace listing, print). */
   onToggle?: (id: string, enabled: boolean) => void;
   busyId?: string | null;
+  /** Opens its sheet: the gallery was reached through a link that names it (`/plugins?plugin=<id>`). */
+  openSheet?: boolean;
 };
 
-export function PluginCard({ plugin, catalog, onToggle, busyId }: PluginCardProps): React.ReactElement {
-  const [open, setOpen] = useState(false);
+export function PluginCard({ plugin, catalog, onToggle, busyId, openSheet = false }: PluginCardProps): React.ReactElement {
+  const [open, setOpen] = useState(openSheet);
+  useEffect(() => { if (openSheet) setOpen(true); }, [openSheet]);
   const blocked = plugin.blockedReason !== null;
   const locked = plugin.locked === true;
   const busy = busyId === plugin.id;

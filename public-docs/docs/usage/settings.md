@@ -96,8 +96,11 @@ default is turned off, launches with no explicit provider use an active one.
 Existing running missions are not stopped by this setting.
 
 Its **Models** section starts with a line such as *3 of 12 models appear in the
-selector*, with **Hide all** or **Show all** beside it, and a search field. Each
-model is a row with its label, its exact ID and a switch that shows or hides it
+selector*, with **Hide all** or **Show all** beside it, and a search field.
+**Hide all** and **Show all** act on the models the search shows, or on every
+model without a search. **Hide all** never hides the default model: it stays
+visible, with a message saying so; make another model the default to hide it.
+Each model is a row with its label, its exact ID and a switch that shows or hides it
 in the selectors, saved at once. A row's **…** menu makes it the default model,
 opens **Edit** (label, picture, context window and, for a provider you added
 yourself, how it thinks) or removes it. The line's **…** menu adds a model by
@@ -240,6 +243,13 @@ The same tab holds **Share anonymous usage statistics**: its row says whether st
 A turn waiting on a permission card you have not answered is never stopped by either setting.
 
 A fast loop is caught without a setting: an agent that keeps making the same tool call and getting the same result (six of its last twenty calls) is told, in its running turn, to report what it cannot do instead of trying again. If it goes on (twelve of the last twenty), the mission is stopped with the cause *same tool call repeated*, and its Kanban task is not replayed automatically. Tools made to wait, such as reading a background job's output, are not counted.
+
+Two optional ceilings, off by default, stop a model that loops on varied calls, which the check above does not catch. Both are in **Settings → Missions**:
+
+- **Tool calls per turn (limit)** (`TIMON_MAX_STEPS_PER_TURN`, `0` turns it off): the most tool calls one turn may make. The count starts again at each turn.
+- **Token budget per mission** (`TIMON_MISSION_TOKEN_BUDGET`, `0` turns it off): the most input plus output tokens a mission may use across all its turns. Timon adds what each turn used, including for Codex, whose provider reports its session total rather than the turn's.
+
+At 80 % of a ceiling the agent is told, in its running turn, to wrap up or report what blocks it. At 100 % the mission is stopped with the cause *tool call limit reached* or *token budget reached*, shown on its Kanban task, which is not replayed automatically. Timon keeps these counts in memory: a restart of the daemon starts them again at zero.
 
 Two more govern an autonomous mission (a Kanban task, a routine, a sub-mission) whose turn has ended:
 

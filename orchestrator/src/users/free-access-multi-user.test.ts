@@ -49,3 +49,13 @@ test('without a pro licence only the superadmin stays active, plugin or not', ()
   assert.equal(freeAccountAllowed(member.id), false);
   assert.equal(freeAccountAllowed(boss.id), true);
 });
+
+test('what a plugin\'s job starts belongs to the plugin, not to an account: the limit on accounts leaves it alone', async () => {
+  const { assertFreeAccountAccess } = await import('./free-access.js');
+  setLicenseState(paidTestLicense());
+  assert.equal(multiUserServed(), false);
+  assert.doesNotThrow(() => assertFreeAccountAccess('plugin:acme-support'));
+  assert.throws(() => assertFreeAccountAccess(member.id), /beyond the first superadmin/, 'an account still is limited');
+  setLicenseState(unlicensed('missing'));
+  assert.doesNotThrow(() => assertFreeAccountAccess('plugin:acme-support'));
+});

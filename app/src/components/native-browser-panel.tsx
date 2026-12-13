@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, AppWindow, ArrowLeft, ArrowRight, Bot, ClipboardPaste, Copy, Download, Globe, Layers, Settings2, KeyRound, Loader2, LogIn, Monitor, MousePointer2, Plus, Power, RotateCw, Send, Smartphone, User, Volume2, VolumeX, X } from 'lucide-react';
 import { useWorkspaceLayout } from '@/components/workspace-layout-provider';
-import { useChatConversation } from '@/lib/browser-panel-bus';
+import { BROWSER_PANEL_NAVIGATE, takePendingBrowserUrl, useChatConversation } from '@/lib/browser-panel-bus';
 import { DESKTOP_RES } from '@/lib/browser-display';
 import { desktopBridge } from '@/lib/desktop';
 import { activeMachineId } from '@/lib/machines/machine-storage';
@@ -411,6 +411,17 @@ export function NativeBrowserView({ agent, visible, available, capabilityError, 
       else { const next = await browserCommand<NativeBrowserStatus>(id, 'status'); if (currentProfileId.current === id && currentBindingKey.current === bindingKey && epoch === commandEpoch.current) setStatus(next); }
     } catch (err) { if (currentProfileId.current === id && currentBindingKey.current === bindingKey && epoch === commandEpoch.current) setError((err as Error).message); }
   }, [profile, browserCommand, bindingKey, muteOwnedHostAudio]);
+  // A link sent here from the desktop's right-click menu: navigate once the browser is visible, running and driven.
+  useEffect(() => {
+    const take = () => {
+      if (!visible || !profile || !status?.running || !controlled) return;
+      const url = takePendingBrowserUrl();
+      if (url) void command('navigate', { url });
+    };
+    take();
+    window.addEventListener(BROWSER_PANEL_NAVIGATE, take);
+    return () => window.removeEventListener(BROWSER_PANEL_NAVIGATE, take);
+  }, [visible, profile, status?.running, controlled, command]);
   // The sign-in is in this browser now: show the site with it, from the tab that wanted it, without a popup left behind.
   const returnFromSignin = async (result: ChromeSigninStatus) => {
     setDrawer(null);

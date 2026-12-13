@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { getHost } from './host/index.js';
+import { contentLanded } from './squash-proof.js';
 import { loadConfig } from './agent-config.js';
 import { integrationOfTask } from './chain-landing.js';
 import { localTargetOf } from './git-integration.js';
@@ -189,6 +190,8 @@ export function evaluateMergeClose(input: {
       if (!head) { undecided.push(`branch ${branch} not found`); continue; }
       const contained = isAncestor(git, head, base);
       if (contained === null) { undecided.push(`ancestry of ${branch} unknown`); continue; }
+      // A squash merge leaves no ancestry: accept content already applied in the base.
+      if (!contained && contentLanded(repoPath, head, base)) { heads.push({ branch, head }); continue; }
       if (!contained) {
         return {
           refusal:
@@ -218,7 +221,8 @@ export function evaluateMergeClose(input: {
       }
       if (inBase === null) undecided.push(`ancestry of ${sha} unknown`);
       for (const { branch, head } of heads) {
-        const carries = isAncestor(git, head, commit);
+        let carries = isAncestor(git, head, commit);
+        if (carries === false && contentLanded(repoPath, head, commit)) carries = true;
         if (carries === false) {
           return {
             refusal:

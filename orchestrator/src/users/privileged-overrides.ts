@@ -24,7 +24,7 @@ import { auditRequest } from './audit-actor.js';
 import { isPersonAuth, requestHasPermission, forbidden } from './identity.js';
 import { isDeveloperAccount } from './agent-permissions.js';
 import { userAllows } from './permissions.js';
-import { catalogBackend, catalogClaimsModel, resolvedPermissionModeFor } from '../backends/catalog.js';
+import { catalogBackend, catalogClaimsModel, catalogListIsDiscovered, isPlausibleModelId, modelIsHidden, resolvedPermissionModeFor } from '../backends/catalog.js';
 import { implicitBackendName, defaultBackendName } from '../backends/index.js';
 import { accountInstanceRefusal } from '../backends/account-launch.js';
 import {
@@ -339,6 +339,13 @@ function backendRefusal(backend: string, authority: OverrideAuthority): string |
 
 function modelRefusal(backend: string, model: string): string | null {
   if (!catalogClaimsModel(backend, model)) {
+    // A discovered list (ACP) is one profile's answer at one moment, so a
+    // well-formed id it lacks may still be served: it is let through, with a
+    // warning. A model the user hid stays refused; fixed catalogues are untouched.
+    if (catalogListIsDiscovered(backend) && isPlausibleModelId(model) && !modelIsHidden(backend, model)) {
+      console.warn(`[models] ${model} is not in the discovered list of backend ${backend}; accepted, the agent decides whether it serves it`);
+      return null;
+    }
     return `model ${model} is not in the catalogue of backend ${backend}`;
   }
   return null;

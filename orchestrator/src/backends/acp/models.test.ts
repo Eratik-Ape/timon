@@ -108,9 +108,9 @@ test('model ids are also read from grouped options', () => {
   }), ['opencode/muse-spark-1.3-contributor-free', 'anthropic/claude-sonnet-4.6']);
 });
 
-test('Hermes shape: 83 models are bounded and sorted, and the ones the profile names survive', async () => {
+test('Hermes shape: an absurd list is bounded and sorted, and the ones the profile names survive', async () => {
   forgetAcpModels();
-  const all = Array.from({ length: 83 }, (_, i) => `provider/model-${String(i).padStart(2, '0')}`);
+  const all = Array.from({ length: MAX_DISCOVERED_MODELS + 23 }, (_, i) => `provider/model-${String(i).padStart(2, '0')}`);
   const agent = inlineAgent(`{ sessionId: 's', models: { currentModelId: 'provider/model-80', availableModels: ${JSON.stringify(all.map((modelId) => ({ modelId })))} } }`);
   const ids = (await discoverAcpModels(probeOf({ args: [agent], profileId: 'hermes', keep: ['provider/model-82', 'unlisted'] }))).map((m) => m.slug);
   assert.equal(ids.length, MAX_DISCOVERED_MODELS);
@@ -118,6 +118,11 @@ test('Hermes shape: 83 models are bounded and sorted, and the ones the profile n
   assert.ok(ids.includes('provider/model-82'), 'a model the profile names is never cut');
   assert.ok(ids.includes('provider/model-80'), 'the agent\'s current model is never cut');
   assert.ok(!ids.includes('unlisted'), 'a kept id the agent does not list is not invented');
+});
+
+test('a list of 78 models, the size seen on Hermes, is no longer cut (#140)', () => {
+  const ids = Array.from({ length: 78 }, (_, i) => `provider/model-${String(i).padStart(2, '0')}`);
+  assert.equal(selectModels(ids).length, 78);
 });
 
 test('selectModels: deduplicates, drops unusable ids, and stays sorted', () => {

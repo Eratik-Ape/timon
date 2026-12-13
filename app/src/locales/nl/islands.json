@@ -84,7 +84,8 @@
     },
     "chat": {
       "title": "Chat",
-      "titleOf": "{agent}"
+      "titleOf": "{agent}",
+      "titleNamed": "{agent} · {title}"
     },
     "proposal": {
       "open": {

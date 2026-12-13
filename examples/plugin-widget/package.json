@@ -7,7 +7,7 @@
   "exports": { "./client": "./lib/client.js" },
   "files": ["lib", "icon.svg", "cover.jpg", "still-1.jpg", "still-2.jpg", "README.md", "SIGNATURE"],
   "devDependencies": {
-    "@timon-ai/sdk": "^0.30.0"
+    "@timon-ai/sdk": "^0.31.0"
   },
   "timon": {
     "id": "example-widget",

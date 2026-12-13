@@ -2264,6 +2264,7 @@
       "title": "채팅 모양",
       "flatBubbles": "평면 말풍선 (테두리 없음)",
       "flatInput": "평면 입력창 (테두리 없음)",
+      "showTitle": "대화 제목",
       "toolCalls": "도구 호출",
       "enterWhileWorking": "에이전트 작업 중 Enter",
       "enterWhileWorkingMode": {

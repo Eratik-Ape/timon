@@ -10,7 +10,7 @@
     "build": "esbuild src/client.js --bundle --format=esm --external:react --external:@timon/ui --outfile=lib/client.js"
   },
   "devDependencies": {
-    "@timon-ai/sdk": "^0.30.0",
+    "@timon-ai/sdk": "^0.31.0",
     "esbuild": "^0.25.0"
   },
   "timon": {

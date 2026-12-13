@@ -165,10 +165,13 @@ export function PluginInstallPanel({ onInstalled }: { onInstalled: () => Promise
     }
   };
 
-  const install = async (target: PluginPreview, authorizeExec?: string[], vault?: VaultConsent, execChildren?: ChildExecConsent[], vaultChildren?: ChildVaultConsent[]): Promise<void> => {
+  const install = async (
+    target: PluginPreview, authorizeExec?: string[], vault?: VaultConsent, execChildren?: ChildExecConsent[], vaultChildren?: ChildVaultConsent[],
+    approveSpawn?: boolean,
+  ): Promise<void> => {
     setInstalling(true);
     try {
-      const outcome = await confirmInstall(target.token, authorizeExec, vault, execChildren, vaultChildren);
+      const outcome = await confirmInstall(target.token, authorizeExec, vault, execChildren, vaultChildren, approveSpawn);
       setOpen(false);
       setPreview(null);
       setNotice(null);
@@ -291,7 +294,7 @@ export function PluginInstallPanel({ onInstalled }: { onInstalled: () => Promise
         busy={installing}
         notice={notice}
         onOpenChange={close}
-        onInstall={(target, authorizeExec, vault, execChildren, vaultChildren) => void install(target, authorizeExec, vault, execChildren, vaultChildren)}
+        onInstall={(target, authorizeExec, vault, execChildren, vaultChildren, approveSpawn) => void install(target, authorizeExec, vault, execChildren, vaultChildren, approveSpawn)}
       />
 
       <ErrorToAgentDialog report={errorReport} onClose={() => setErrorReport(null)} />

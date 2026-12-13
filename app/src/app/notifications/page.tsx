@@ -18,6 +18,8 @@ import { isModuleOn, isPageSurfaceAllowed, useCapabilities } from '@/lib/capabil
 import { ForbiddenScreen, PluginOffScreen } from '@/lib/plugin-host/module-page-gate';
 import { PageIslandBody, PageIslandHost } from '@/components/islands/page-island-host';
 import { systemNotificationText, type SystemNotificationPresentation } from '@/lib/system-notifications';
+import { PluginPermissionNotificationAction } from '@/components/plugin-permissions/notification-action';
+import { sseOn } from '@/lib/sse-stream';
 
 type NotificationType = 'action_required' | 'alert' | 'report';
 
@@ -55,10 +57,19 @@ export default function NotificationsPage() {
 
   useEffect(() => {
     if (!on) return;
-    fetch('/api/ui/notifications?archived=true&limit=200', { cache: 'no-store' })
-      .then((r) => r.ok ? r.json() : { notifications: [] })
-      .then((j) => { setNotifications(j.notifications ?? []); setLoading(false); })
-      .catch(() => setLoading(false));
+    let active = true;
+    const refresh = async () => {
+      try {
+        const response = await fetch('/api/ui/notifications?archived=true&limit=200', { cache: 'no-store' });
+        if (!response.ok) return;
+        const data = await response.json() as { notifications?: Notification[] };
+        if (active) setNotifications(data.notifications ?? []);
+      } catch { /* Keep the last known archive. */ }
+      finally { if (active) setLoading(false); }
+    };
+    void refresh();
+    const unsubscribe = sseOn('notifications_changed', refresh);
+    return () => { active = false; unsubscribe(); };
   }, [on]);
 
   if (caps === null || !on) {
@@ -144,11 +155,15 @@ export default function NotificationsPage() {
                           <CopyNotificationButton notification={display} className="mt-1 size-6" />
                         </span>
                       </div>
+                      {!href && <PluginPermissionNotificationAction notification={n} />}
                     </div>
                   );
 
                   return href ? (
-                    <ChatLink key={n.id} href={href}>{card}</ChatLink>
+                    <div key={n.id}>
+                      <ChatLink href={href}>{card}</ChatLink>
+                      <PluginPermissionNotificationAction notification={n} />
+                    </div>
                   ) : (
                     <div key={n.id}>{card}</div>
                   );

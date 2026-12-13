@@ -52,6 +52,23 @@ test('a complete manifest is accepted as is', () => {
   assert.deepEqual(res.manifest.client?.external, []);
 });
 
+test('MCP attachment declarations require API 26, a permission and a public HTTP endpoint shape', () => {
+  const permissions = ['mcp:attach'];
+  const server = { id: 'search', url: 'https://mcp.example.test/tools' };
+  const read = (decl: unknown) => readManifest(pkg({ permissions, mcpServers: [decl] }));
+  assert.ok(read(server).ok);
+  assert.ok(read({ ...server, url: 'http://93.184.216.34/mcp' }).ok);
+  assert.equal(readManifest(pkg({ apiVersion: 25, permissions, mcpServers: [server] })).ok, false);
+  assert.equal(readManifest(pkg({ mcpServers: [server] })).ok, false);
+  assert.equal(readManifest(pkg({ permissions })).ok, false);
+  assert.equal(read({ ...server, type: 'stdio', command: 'tool' }).ok, false);
+  for (const url of [
+    'file://example.test/mcp', 'https://127.0.0.1/mcp', 'https://[::1]/mcp', 'https://alias.localhost/mcp',
+    'https://user:pass@mcp.example.test/tools', 'https://mcp.example.test/tools?key=example',
+    'https://mcp.example.test/tools#example',
+  ]) assert.equal(read({ ...server, url }).ok, false, url);
+});
+
 test('a minimal manifest gets safe defaults', () => {
   const res = readManifest(pkg({}));
   assert.ok(res.ok);

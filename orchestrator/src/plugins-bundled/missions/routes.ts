@@ -1210,6 +1210,15 @@ export function registerRoutes(
       status: m.status, process_alive: isRunning(m.id), turn_active: turnActive,
       turn_complete: turnComplete, interrupted_reason: m.interrupted_reason,
     });
+    // The parent that waits on this child (`mission_wait`) is reading its end
+    // state right here: its `mission_complete` return is consumed, so it must
+    // not come back later as a wake digest. Same end-of-turn test as the wait.
+    if (
+      req.auth?.kind === 'api-token' && req.auth.missionId && req.auth.missionId === m.parent_mission_id &&
+      ((m.status !== 'running' && m.status !== 'queued') || (turnComplete && !turnActive))
+    ) {
+      dbApi.pickMissionReturnRead(m.id, req.auth.missionId);
+    }
     const pendingForMission = listPendingPermissions(m.id);
     const pa = pendingForMission.length
       ? pendingForMission.reduce((a, b) => (a.created_at < b.created_at ? a : b))

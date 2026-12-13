@@ -108,6 +108,15 @@ contextBridge.exposeInMainWorld('timonDesktop', {
       conversation?: { agent: string; mission: string | null }; locale?: string; scheme?: 'light' | 'dark' }): Promise<{ attached: boolean } | void> =>
       ipcRenderer.invoke('timon:browser-attach', request),
     detach: (): Promise<void> => ipcRenderer.invoke('timon:browser-detach'),
+    // "Open in Timon's browser" from the right-click menu of a link: the shell hands the address to the page.
+    onOpenUrl: (listener: (url: string) => void): (() => void) => {
+      const forward = (_event: unknown, payload: unknown): void => {
+        const url = (payload as { url?: unknown } | null)?.url;
+        if (typeof url === 'string') listener(url);
+      };
+      ipcRenderer.on('timon:open-in-timon-browser', forward);
+      return () => { ipcRenderer.removeListener('timon:open-in-timon-browser', forward); };
+    },
   },
   // A newer Timon (docs/AUTO-UPDATE.md P2, P3): the shell downloads and installs the
   // installer the local daemon verified. No URL, path or version crosses from the page.

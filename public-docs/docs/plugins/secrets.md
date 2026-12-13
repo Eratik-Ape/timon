@@ -27,6 +27,18 @@ A vault lookup with no applicable grant returns `undefined`. A lookup without th
 Never log secret values, even partially, or return them from a route. A broker-mode secret never leaves the daemon through a name lookup. Browser code should receive only the result of the authorised operation or a configured/not-configured status.
 :::
 
+## Your plugin's own secrets
+
+API 31. A secret your plugin receives itself (a token a service hands back once, a key from a pairing) goes in `ctx.storage.secrets`, with the `storage` permission:
+
+```js
+await ctx.storage.secrets.set('service-token', token);
+const token = await ctx.storage.secrets.get('service-token'); // undefined when absent
+await ctx.storage.secrets.delete('service-token');
+```
+
+The value is sealed at rest with the vault's key, under your plugin's id and the name: only your plugin opens it. `ctx.storage.kv` neither lists nor writes it, no browser ever receives it, and it is deleted, before any of its code runs, when a different package takes your plugin id. A name is 1 to 64 letters, digits, `_`, `.` or `-`; a value is a non-empty string of at most 8,192 characters. Never put it in a log, an error or a route's answer.
+
 ## Name what you will ask for
 
 Permissions say *what* your plugin may do (`secrets:read`, `secrets:broker`, `http:outbound`), never *which* secret or *which* host. Name them in the manifest, and the administrator who installs your plugin sees each one and can grant it to your plugin alone before it runs:

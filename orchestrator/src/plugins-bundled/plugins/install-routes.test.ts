@@ -24,7 +24,7 @@ import express from 'express';
 import type { RequestAuth } from '../../users/identity.js';
 import type { NpmRunner } from '../../plugins/install.js';
 
-const { dbApi } = await import('../../db.js');
+const { db, dbApi } = await import('../../db.js');
 const { createDaemonAuthMiddleware } = await import('../http/auth.js');
 const { createBodyParser } = await import('../../kernel/body-parser.js');
 const { registerRoutes } = await import('./routes.js');
@@ -1764,4 +1764,84 @@ test('bundle: a failed install allowlists no program of a child', { skip: !posix
   const preview = failing.stagePath(bundle);
   await assert.rejects(failing.installStaged(preview.token, { authorizeExecChildren: [{ id: provider, pkg, version: '1.0.0', paths: [binary] }] }), /npm exploded/);
   assert.ok(!allowInConfig().includes(binary));
+});
+
+// ── Starting missions: the sheet's box writes `pluginPolicy.spawn.approved` with the install ──
+const spawnSection = (): { approved?: string[]; denied?: string[] } => {
+  try {
+    return (JSON.parse(readFileSync(CONFIG, 'utf8')) as { pluginPolicy?: { spawn?: { approved?: string[]; denied?: string[] } } }).pluginPolicy?.spawn ?? {};
+  } catch { return {}; }
+};
+const recordedApprover = (id: string): string | null =>
+  (db.prepare('SELECT user_id FROM plugin_spawn_approvers WHERE plugin_id = ?').get(id) as { user_id: string } | undefined)?.user_id ?? null;
+function spawner(signed: boolean): { dir: string; id: string } {
+  const dir = pluginFolder({ signed, timon: { permissions: ['missions:spawn'] } });
+  return { dir, id: `acme-demo-${serial}` };
+}
+
+test('spawn: the preview says where a plugin declaring `missions:spawn` stands, with the quota', async () => {
+  const unsigned = await call('POST', '/stage', { source: 'path', path: spawner(false).dir });
+  assert.deepEqual(unsigned.json.spawn, { state: 'none', max: 5, windowMs: 3_600_000 });
+  const signed = await call('POST', '/stage', { source: 'path', path: spawner(true).dir });
+  assert.deepEqual(signed.json.spawn, { state: 'signed', max: 5, windowMs: 3_600_000 }, 'autoApproveSigned: the signature stands for the consent');
+  const none = await call('POST', '/stage', { source: 'path', path: pluginFolder() });
+  assert.equal(none.json.spawn, null);
+  for (const p of [unsigned, signed, none]) await call('DELETE', `/staged/${String(p.json.token)}`);
+});
+
+test('spawn: the ticked box allows it in the same gesture; an unticked one writes nothing', async () => {
+  const ticked = spawner(false);
+  const preview = await call('POST', '/stage', { source: 'path', path: ticked.dir });
+  const ok = await call('POST', '/confirm', { token: preview.json.token, confirm: true, approveSpawn: true });
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(ok.json.spawnApproved, true);
+  assert.ok(spawnSection().approved?.includes(ticked.id));
+  assert.equal(recordedApprover(ticked.id), admin.id, 'its missions run on the subscription of the person who ticked the box');
+
+  const left = spawner(false);
+  const other = await call('POST', '/stage', { source: 'path', path: left.dir });
+  const res = await call('POST', '/confirm', { token: other.json.token, confirm: true });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.spawnApproved, false);
+  assert.ok(!spawnSection().approved?.includes(left.id));
+  assert.equal(recordedApprover(left.id), null);
+});
+
+test('spawn: a box the manifest gives no ground for is a 400, nothing installed', async () => {
+  const preview = await call('POST', '/stage', { source: 'path', path: pluginFolder() });
+  const calls = npmCalls.length;
+  const res = await call('POST', '/confirm', { token: preview.json.token, confirm: true, approveSpawn: true });
+  assert.equal(res.status, 400, res.text);
+  assert.equal(res.json.error, 'not-declared');
+  assert.equal(npmCalls.length, calls);
+  await call('DELETE', `/staged/${String(preview.json.token)}`);
+});
+
+test('spawn: an id in `spawn.denied` reads as refused and is never approved, nothing installed', async () => {
+  const { dir, id } = spawner(false);
+  const cfg = JSON.parse(existsSync(CONFIG) ? readFileSync(CONFIG, 'utf8') : '{}') as Record<string, Record<string, Record<string, unknown>>>;
+  cfg.pluginPolicy = { ...(cfg.pluginPolicy ?? {}), spawn: { ...(cfg.pluginPolicy?.spawn ?? {}), denied: [id] } };
+  writeFileSync(CONFIG, JSON.stringify(cfg));
+  const preview = await call('POST', '/stage', { source: 'path', path: dir });
+  assert.equal((preview.json.spawn as { state: string }).state, 'denied');
+  const calls = npmCalls.length;
+  const res = await call('POST', '/confirm', { token: preview.json.token, confirm: true, approveSpawn: true });
+  assert.equal(res.status, 409, res.text);
+  assert.equal(res.json.error, 'spawn-denied');
+  assert.equal(npmCalls.length, calls);
+  assert.ok(!spawnSection().approved?.includes(id));
+  await call('DELETE', `/staged/${String(preview.json.token)}`);
+});
+
+test('spawn: a failed install withdraws the approval it wrote', async () => {
+  const { dir, id } = spawner(false);
+  const failing = new PluginInstallSources({
+    pluginsRoot: PLUGINS, stagingRoot: STAGING, forbiddenRoots: [TIMON_HOME, PLUGINS],
+    publicKeys: KEYS, unsignedLoads: () => false,
+    install: { npm: async () => { throw new Error('npm exploded'); }, config: CONFIG, publicKeys: KEYS },
+    configFile: CONFIG,
+  });
+  const preview = failing.stagePath(dir);
+  await assert.rejects(failing.installStaged(preview.token, { approveSpawn: true }), /npm exploded/);
+  assert.ok(!spawnSection().approved?.includes(id));
 });

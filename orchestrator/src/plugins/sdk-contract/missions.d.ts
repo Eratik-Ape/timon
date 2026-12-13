@@ -91,6 +91,18 @@ export type PluginMissionSpawnOverrides = {
     extraSkills?: string[];
     extraMcp?: string[];
     allow?: string[];
+    /**
+     * API 31 — the mission reads, it never writes: it runs in the agent's
+     * read-only permission mode (`plan`: Claude Code's plan mode, Codex's
+     * read-only sandbox) at every turn, whatever its agent, a person or a quota
+     * fallback asks later, with no MCP server, no connector and no pre-allowed
+     * tool. A backend that cannot guarantee it (a CLI that runs every tool
+     * unguarded, a remote agent, a third-party dialect) is refused with
+     * `override_denied`, never run writable instead. Not combinable with
+     * `extraMcp` or `allow` (`invalid`). Meant for a mission that reads text
+     * nobody vouches for.
+     */
+    readOnly?: boolean;
 };
 export type PluginMissionEventKind = 'mission_started' | 'turn_complete' | 'mission_title_changed' | 'event' | 'event_delta';
 /** Who caused the mission: `user` (account id), `plugin` (plugin id), or the spawn channel (`agent`, `fork`, `routine`…). */

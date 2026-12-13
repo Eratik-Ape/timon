@@ -207,6 +207,20 @@ const REFUSAL_WORDS = /operation not permitted|permission denied|\bEPERM\b|\bEAC
 /** An absolute POSIX path in a line of output: the fence exists on Linux and macOS only. */
 const POSIX_PATH = /(?:^|[\s'"`(=:,[{<])(\/[^\s'"`,;)\]}>]+)/g;
 
+/**
+ * Whether `path` (found at `start`..`end` of `line`) is the path of the refusal itself, not just a
+ * path sharing the line with the words: the OS and shell print `<path>: Permission denied`, and
+ * Node prints `EACCES: permission denied, open '<path>'`. A search hit (`<path>:32:- …`) or a JSON
+ * line quoting a refusal has paths with no such tie, and must not raise a write card.
+ */
+function isRefusedPath(line: string, start: number, end: number): boolean {
+  const after = line.slice(end);
+  if (/^['"`]?\s*:\s*(?:[^\s:]+\s+){0,2}?(?:permission denied|operation not permitted|EPERM|EACCES|os error)/i.test(after)) return true;
+  if (/^['"`]?\s*\((?:EPERM|EACCES|os error)/i.test(after)) return true;
+  const before = line.slice(0, start);
+  return /(?:permission denied|operation not permitted|\bEPERM\b|\bEACCES\b)[:,]?\s*(?:[a-z_]+\s+){0,2}['"`]?$/i.test(before);
+}
+
 /** Whether the daemon, outside the fence, may do this: then a refusal is the fence's, not the OS's. */
 function osAllows(path: string, access: FenceAccessKind): boolean {
   let current = path;
@@ -233,18 +247,26 @@ function osAllows(path: string, access: FenceAccessKind): boolean {
 export function fenceRefusalInOutput(
   output: string,
   policy: FencePolicy,
-  options: { osAllows?: (path: string, access: FenceAccessKind) => boolean; realpath?: (p: string) => string } = {},
+  options: {
+    osAllows?: (path: string, access: FenceAccessKind) => boolean;
+    realpath?: (p: string) => string;
+    /** The output of a command that only reads: it cannot have been refused a write. */
+    readOnly?: boolean;
+  } = {},
 ): { path: string; access: FenceAccessKind } | null {
   if (!policy.enabled || !output) return null;
   const allowed = options.osAllows ?? osAllows;
   for (const line of output.split('\n')) {
     if (!REFUSAL_WORDS.test(line)) continue;
     for (const match of line.matchAll(POSIX_PATH)) {
-      const path = (match[1] ?? '').replace(/[.:]+$/, '');
+      const raw = match[1] ?? '';
+      const path = raw.replace(/[.:]+$/, '');
       if (!path || !isAbsolute(path)) continue;
+      const start = (match.index ?? 0) + match[0].length - raw.length;
+      if (!isRefusedPath(line, start, start + path.length)) continue;
       const access = accessOf(policy, path, options.realpath);
       if (!access.read && allowed(path, 'read')) return { path: resolve(path), access: 'read' };
-      if (access.read && !access.write && allowed(path, 'write')) return { path: resolve(path), access: 'write' };
+      if (!options.readOnly && access.read && !access.write && allowed(path, 'write')) return { path: resolve(path), access: 'write' };
     }
   }
   return null;
@@ -259,22 +281,27 @@ const TOOL_OUTPUT_SCAN_CHARS = 200_000;
  * dialect reports its tool outputs this way (`stream-json-spans.ts`), codex's
  * command runs included.
  */
-export function toolResultTexts(payload: unknown): string[] {
+export function toolResultEntries(payload: unknown): Array<{ id: string | null; text: string }> {
   const content = (payload as { message?: { content?: unknown } } | null)?.message?.content;
   if (!Array.isArray(content)) return [];
-  const texts: string[] = [];
+  const entries: Array<{ id: string | null; text: string }> = [];
   for (const block of content) {
     if (block === null || typeof block !== 'object') continue;
-    const { type, content: inner } = block as { type?: unknown; content?: unknown };
+    const { type, content: inner, tool_use_id: id } = block as { type?: unknown; content?: unknown; tool_use_id?: unknown };
     if (type !== 'tool_result') continue;
     const text = typeof inner === 'string'
       ? inner
       : Array.isArray(inner)
         ? inner.flatMap((part) => (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string' ? [(part as { text: string }).text] : [])).join('\n')
         : '';
-    if (text) texts.push(text.slice(0, TOOL_OUTPUT_SCAN_CHARS));
+    if (text) entries.push({ id: typeof id === 'string' ? id : null, text: text.slice(0, TOOL_OUTPUT_SCAN_CHARS) });
   }
-  return texts;
+  return entries;
+}
+
+/** The texts of `toolResultEntries`, without the id of the call that produced them. */
+export function toolResultTexts(payload: unknown): string[] {
+  return toolResultEntries(payload).map((entry) => entry.text);
 }
 
 /** A refusal with no path: `Operation not permitted (os error 1)` is how a Rust CLI (codex) words one. */

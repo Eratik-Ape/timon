@@ -15,7 +15,10 @@
  *  - the system keychain (`systemKeychain`, off by default): on Linux, the
  *    fence opens Unix sockets to Antigravity's missions, so that `agy` reads
  *    the sign-in kept in the Secret Service. Its status says what that gives
- *    the missions: the keychain, and the other secrets in it.
+ *    the missions: the keychain, and the other secrets in it;
+ *  - the approvals (`skipPermissions`, off by default): Bypass permissions
+ *    starts `agy` with its own approve-everything flag. Its status warns that
+ *    the person takes every risk on their Google account.
  */
 
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
@@ -30,6 +33,7 @@ import { t } from '@/lib/i18n';
 const PLUGIN = 'provider-acp';
 const SETTING = 'quotaGauge';
 const KEYCHAIN = 'systemKeychain';
+const SKIP = 'skipPermissions';
 const API = `/api/ui/plugins/${PLUGIN}/settings`;
 
 type DeclaredSetting = { key: string; value?: unknown; default?: unknown };
@@ -56,19 +60,31 @@ export function systemKeychainOn(settings: readonly DeclaredSetting[] | undefine
   return (row.value ?? row.default) === true;
 }
 
-type Switches = { gauge: boolean | null; keychain: boolean | null };
+/**
+ * Whether Bypass permissions may start `agy` with its own approve-everything flag; `null` when the plugin does
+ * not declare the setting: no row then. Anything but an explicit `true` is off, its declared default.
+ * Exported for the test.
+ */
+export function skipPermissionsOn(settings: readonly DeclaredSetting[] | undefined): boolean | null {
+  const row = settings?.find((setting) => setting.key === SKIP);
+  if (!row) return null;
+  return (row.value ?? row.default) === true;
+}
+
+type Switches = { gauge: boolean | null; keychain: boolean | null; skip: boolean | null };
 type SwitchKey = keyof Switches;
-const SETTING_OF: Record<SwitchKey, string> = { gauge: SETTING, keychain: KEYCHAIN };
+const SETTING_OF: Record<SwitchKey, string> = { gauge: SETTING, keychain: KEYCHAIN, skip: SKIP };
 const TOAST_OF: Record<SwitchKey, { on: string; off: string }> = {
   gauge: { on: 'providerPage.antigravityQuota.turnedOn', off: 'providerPage.antigravityQuota.turnedOff' },
   keychain: { on: 'providerPage.antigravityKeychain.turnedOn', off: 'providerPage.antigravityKeychain.turnedOff' },
+  skip: { on: 'providerPage.antigravitySkip.turnedOn', off: 'providerPage.antigravitySkip.turnedOff' },
 };
 
 export function AntigravityQuotaPanel(): ReactElement | null {
   const page = useProviderPage();
   const catalog = useBackendCatalog();
   const here = page?.provider.backends.some((backend) => hasAccountUsage(catalog, backend.id)) === true;
-  const [switches, setSwitches] = useState<Switches>({ gauge: null, keychain: null });
+  const [switches, setSwitches] = useState<Switches>({ gauge: null, keychain: null, skip: null });
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -78,7 +94,7 @@ export function AntigravityQuotaPanel(): ReactElement | null {
       .then((res) => (res.ok ? res.json() as Promise<{ settings?: DeclaredSetting[] }> : null))
       .catch(() => null)
       .then((body) => {
-        if (live) setSwitches({ gauge: quotaGaugeOn(body?.settings), keychain: systemKeychainOn(body?.settings) });
+        if (live) setSwitches({ gauge: quotaGaugeOn(body?.settings), keychain: systemKeychainOn(body?.settings), skip: skipPermissionsOn(body?.settings) });
       });
     return () => { live = false; };
   }, [here]);
@@ -103,10 +119,11 @@ export function AntigravityQuotaPanel(): ReactElement | null {
     }
   }, []);
 
-  const { gauge, keychain } = switches;
-  if (!here || (gauge === null && keychain === null)) return null;
+  const { gauge, keychain, skip } = switches;
+  if (!here || (gauge === null && keychain === null && skip === null)) return null;
   const title = t('providerPage.antigravityQuota.title');
   const keychainTitle = t('providerPage.antigravityKeychain.title');
+  const skipTitle = t('providerPage.antigravitySkip.title');
   return (
     <ProviderSection title={t('providerPage.settings.title')}>
       {gauge !== null && (
@@ -128,6 +145,14 @@ export function AntigravityQuotaPanel(): ReactElement | null {
           title={keychainTitle}
           status={t(keychain ? 'providerPage.antigravityKeychain.on' : 'providerPage.antigravityKeychain.off')}
           action={<Switch checked={keychain} disabled={busy} aria-label={keychainTitle} onCheckedChange={(next) => { void toggle('keychain', next); }} />}
+        />
+      )}
+      {skip !== null && (
+        <ProviderSettingRow
+          data-antigravity-skip={skip ? 'on' : 'off'}
+          title={skipTitle}
+          status={t(skip ? 'providerPage.antigravitySkip.on' : 'providerPage.antigravitySkip.off')}
+          action={<Switch checked={skip} disabled={busy} aria-label={skipTitle} onCheckedChange={(next) => { void toggle('skip', next); }} />}
         />
       )}
     </ProviderSection>

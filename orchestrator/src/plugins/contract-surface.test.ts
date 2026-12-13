@@ -195,8 +195,8 @@ const SNAPSHOT_FILE = join(dirname(fileURLToPath(import.meta.url)), 'contract-su
 
 /**
  * Flat description of an object: `storage.kv.get → { type: 'function',
- * arity: 1 }`. Plain objects are walked; anything else is a leaf, because a
- * plugin sees a class instance or an array as one value, not as a namespace.
+ * arity: 1 }`. Plain objects are walked. Array elements and class internals
+ * are skipped, but an array can carry a public method.
  */
 export function describeSurface(value: object, prefix = ''): Record<string, { type: string; arity?: number }> {
   const out: Record<string, { type: string; arity?: number }> = {};
@@ -207,7 +207,16 @@ export function describeSurface(value: object, prefix = ''): Record<string, { ty
       out[path] = { type: 'function', arity: member.length };
       continue;
     }
-    if (Array.isArray(member)) { out[path] = { type: 'array' }; continue; }
+    if (Array.isArray(member)) {
+      out[path] = { type: 'array' };
+      for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(member))) {
+        const method: unknown = descriptor.value;
+        if (typeof method === 'function' && !/^\d+$/.test(name)) {
+          out[`${path}.${name}`] = { type: 'function', arity: method.length };
+        }
+      }
+      continue;
+    }
     if (member !== null && typeof member === 'object' && Object.getPrototypeOf(member) === Object.prototype) {
       out[path] = { type: 'object' };
       Object.assign(out, describeSurface(member, path));
@@ -227,6 +236,8 @@ function fullContext() {
       id: 'surface-probe', apiVersion: PLUGIN_API_VERSION, permissions: [...PLUGIN_PERMISSIONS],
       // `google:use` comes with the scopes it asks for.
       google: { scopes: ['gmail.readonly'] },
+      // `mcp:attach` comes with a server a person could consent to.
+      mcpServers: [{ id: 'probe', url: 'https://mcp.example.com/mcp' }],
     },
   });
   assert.equal(res.ok, true);

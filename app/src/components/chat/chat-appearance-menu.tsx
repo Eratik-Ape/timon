@@ -55,7 +55,7 @@ import {
 
 type ChatAppearanceValue = {
   appearance: ChatAppearance;
-  toggle: (key: ComposerToggle | 'flatBubbles' | 'showInputBorder' | 'focusMode') => void;
+  toggle: (key: ComposerToggle | 'flatBubbles' | 'showInputBorder' | 'focusMode' | 'showTitle') => void;
   setMode: (mode: ToolCallsMode) => void;
   setEnterMode: (mode: WorkingEnterMode) => void;
 };
@@ -195,6 +195,14 @@ export function ChatAppearanceItems() {
           className="text-xs"
         >
           {i18n('chatPage.appearance.flatInput')}
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuCheckboxItem
+          checked={appearance.showTitle}
+          onCheckedChange={() => toggle('showTitle')}
+          onSelect={(e) => e.preventDefault()}
+          className="text-xs"
+        >
+          {i18n('chatPage.appearance.showTitle')}
         </DropdownMenuCheckboxItem>
 
         <DropdownMenuLabel className="mt-2 text-[11px] font-normal text-muted-foreground">

@@ -18,11 +18,12 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  app, dialog, Menu, session, shell, systemPreferences, type MenuItemConstructorOptions,
+  app, clipboard, dialog, Menu, session, shell, systemPreferences, type MenuItemConstructorOptions,
 } from 'electron';
 import { rasterizeInHiddenWindow } from './app-install-electron.js';
 import { WINDOW_BACKGROUND, windowScheme } from './appearance.js';
 import { contextMenuTemplate } from './context-menu.js';
+import { externalUrl } from './external-links.js';
 import {
   MAC_APP_HANDOFF_MAX_BYTES, isQuitHandoff, isRereadHandoff, parseMacAppHandoff, type MacAppOpenHandoff,
 } from './mac-app-handoff.js';
@@ -216,7 +217,10 @@ function openApp(p: AppProcess, first: MacAppOpenHandoff): StandaloneWindows {
     openInTimon: (route) => p.openInTimon(handoff, route),
     openExternal: (url) => { void shell.openExternal(url); },
     locale: () => handoff.locale,
-    contextMenu: (params, contents) => contextMenuTemplate(params, contents, handoff.locale),
+    contextMenu: (params, contents) => contextMenuTemplate(params, contents, handoff.locale, {
+      openExternal: (url) => { const external = externalUrl(url); if (external) void shell.openExternal(external); },
+      copyText: (text) => clipboard.writeText(text),
+    }),
     onKey: (input, contents) => {
       const direction = zoomShortcut(input, process.platform);
       if (direction) { setZoom(stepUiZoom(zoom, direction)); return true; }

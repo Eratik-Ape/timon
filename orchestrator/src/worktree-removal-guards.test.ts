@@ -104,11 +104,14 @@ test('kept worktrees do not trigger pruning or repeat an unchanged ancestry chec
   const calls = (command: string) => exec.mock.calls.filter(({ arguments: [, args] }) => args.includes(command)).length;
   await reconcileStaleWorktrees();
   assertKept(t);
-  assert.equal(calls('merge-base'), 1, 'main and HEAD reference the same holder');
+  // One ancestry probe (main and HEAD reference the same holder), then the
+  // squash proof's own merge-base, which refuses the empty commit.
+  assert.equal(calls('--is-ancestor'), 1, 'main and HEAD reference the same holder');
+  assert.equal(calls('merge-base'), 2);
   assert.equal(calls('prune'), 0);
   await reconcileStaleWorktrees();
   assertKept(t);
-  assert.equal(calls('merge-base'), 1);
+  assert.equal(calls('merge-base'), 2, 'the cached refusal skips both the ancestry check and the squash proof');
   assert.equal(calls('prune'), 0);
 
   git(repo, 'merge', '-q', '--no-ff', t.branch, '-m', 'integrate late work');

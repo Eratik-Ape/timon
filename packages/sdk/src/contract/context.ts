@@ -61,7 +61,7 @@ import type {
   PluginMissionInput,
 } from './missions.js';
 import type { PluginModuleInfo } from './modules.js';
-import type { PluginPermission } from './permissions.js';
+import type { PluginPermission, PluginPermissions } from './permissions.js';
 import type { PluginInfo } from './plugins.js';
 import type { Dialect, RegisteredProfile, RemoteDialect, UsageProbeOptions } from '../provider/types.js';
 import type { ProviderServices } from '../provider/provider-plugin-context.js';
@@ -117,8 +117,8 @@ export type PluginContext = {
   readonly id: string;
   readonly version: string;
   readonly log: PluginLog;
-  /** Permissions declared and validated by the manifest. */
-  readonly permissions: readonly PluginPermission[];
+  /** Permissions declared and validated by the manifest, with `request` from API 26. */
+  readonly permissions: PluginPermissions;
   /** Plugin options from `timon.config.json → plugins[<id>]`. */
   readonly config: Record<string, unknown>;
   /** Throws `PluginPermissionError` if the permission is not declared. */

@@ -431,8 +431,8 @@ export function AgentsGridClient() {
     [visible, poles, now, searching],
   );
   const chosen = workspace === null ? null : chosenSection(laid, workspace);
-  const { sections, resting } = laid;
-  const nothingShown = workspace === null ? sections.length === 0 && resting.length === 0 : chosen === null;
+  const { sections, resting, unsorted } = laid;
+  const nothingShown = workspace === null ? sections.length === 0 && resting.length === 0 && unsorted === null : chosen === null;
 
   const projectsBySlug = useMemo(() => {
     const m = new Map<string, Project>();
@@ -728,6 +728,7 @@ export function AgentsGridClient() {
               <div className="flex flex-col gap-4">
                 {sections.map((section) => renderSection(section))}
                 {resting.map((section) => renderSection(section, { resting: true }))}
+                {unsorted && renderSection(unsorted)}
               </div>
             )}
             </div>

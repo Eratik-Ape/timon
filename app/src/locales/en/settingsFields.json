@@ -215,6 +215,16 @@
       "description": "45 min by default. A running turn is stopped as hung once its agent has produced nothing for this long — no output, no tool progress, no event. A long turn that keeps working is left alone (see the turn budget below). Also the implicit ceiling of an automatic permission timeout: a longer one is pointless.",
       "unit": "ms"
     },
+    "TIMON_MAX_STEPS_PER_TURN": {
+      "label": "Tool calls per turn (limit)",
+      "description": "0 disables it (default). Ceiling on the tool calls one turn may make. At 80 % the agent is warned in its running turn; at the limit the mission is stopped with the cause \"tool call limit reached\", and its Kanban task is not replayed automatically. The count starts again at each turn.",
+      "unit": "calls"
+    },
+    "TIMON_MISSION_TOKEN_BUDGET": {
+      "label": "Token budget per mission",
+      "description": "0 disables it (default). Ceiling on the input plus output tokens a mission may use across all its turns. At 80 % the agent is warned in its running turn; at 100 % the mission is stopped with the cause \"token budget reached\", and its Kanban task is not replayed automatically. Cached input is not counted separately. The total is kept in memory: a daemon restart starts it again at zero.",
+      "unit": "tokens"
+    },
     "TIMON_REAP_TURN_MAX_MS": {
       "label": "Turn budget",
       "description": "4 h by default, 0 disables it. Hard ceiling on the duration of a single turn, even one still working: past it the turn is stopped with the cause \"turn budget reached\", never reported as hung. For an autonomous mission, the turns its CLI opens by itself (after a background job finishes) count as one, from the end of the last turn Timon started. A turn waiting on a human permission card is spared, like the hung reap.",

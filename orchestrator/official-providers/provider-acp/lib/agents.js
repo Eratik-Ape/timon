@@ -251,7 +251,8 @@ export function antigravityReadings(services, gaugeOn = () => true) {
  * `git push` all went through). Reads and writes in the workspace never ask. So the gate sees every command:
  * in bypass it allows them without a card, and refuses what the agent's own `disallowed_tools` names
  * (`agentRulesVerdict`), as claude's `--disallowedTools` does. `--dangerously-skip-permissions` approved
- * everything inside agy, out of the gate's sight: it is no longer passed. A refusal ends agy's turn.
+ * everything inside agy, out of the gate's sight: it is passed only behind the provider page's `skipPermissions`
+ * switch (`antigravityLaunchArgs`), off by default. A refusal ends agy's turn.
  *
  * No `auto` entry, and Timon's Auto is not offered for agy (`ACP_SUPPORTED_MODES`). Timon's Auto is the CLI's
  * own judge, and agy's review is not one Timon can stand behind: measured on agy 1.5.25 (05/12/2026, session
@@ -267,6 +268,29 @@ const ANTIGRAVITY_SESSION_MODES = Object.freeze({
   acceptEdits: 'accept-edits',
   bypassPermissions: 'accept-edits',
 });
+
+/**
+ * The flag `agy acp --help` lists to approve every tool permission request without prompting (agy 1.5.25). Passed
+ * only behind the provider page's `skipPermissions` switch, and only in `bypassPermissions`: agy then answers
+ * its own requests, so Timon's gate no longer sees the commands and the agent's denied tools stop applying. The
+ * mission fence (the OS-level isolation around the process) stays whatever this flag does.
+ */
+export const ANTIGRAVITY_SKIP_PERMISSIONS_FLAG = '--dangerously-skip-permissions';
+
+/**
+ * The arguments added to `agy acp` for one launch: the approve-everything flag when a person switched it on
+ * and the agent is in Bypass permissions; nothing otherwise, a daemon one-shot included (it never approves its
+ * own tools).
+ *
+ * @param {{ oneShot?: boolean, cfg: { permission_mode?: string } }} spawn
+ * @param {boolean} skipOn the `skipPermissions` setting
+ * @returns {string[]}
+ */
+export function antigravityLaunchArgs(spawn, skipOn) {
+  return skipOn && spawn.oneShot !== true && spawn.cfg.permission_mode === 'bypassPermissions'
+    ? [ANTIGRAVITY_SKIP_PERMISSIONS_FLAG]
+    : [];
+}
 
 /**
  * The only permission modes each agent is run in (`PermissionStrategy.supportedModes`), added to its definition

@@ -5,7 +5,7 @@
  *   GET    /api/plugins/-/install/candidates      packages dropped in ~/.timon/plugins, not installed
  *   POST   /api/plugins/-/install/stage           { source: 'path', path } | { source: 'detected', name } → preview
  *   POST   /api/plugins/-/install/upload          raw .tgz or .zip bytes → preview (sniffed, never the name/MIME)
- *   POST   /api/plugins/-/install/confirm         { token, confirm: true, authorizeExec?, authorizeExecChildren?, vault?, vaultChildren? } → `addPlugin`
+ *   POST   /api/plugins/-/install/confirm         { token, confirm: true, authorizeExec?, authorizeExecChildren?, vault?, vaultChildren?, approveSpawn? } → `addPlugin`
  *   DELETE /api/plugins/-/install/staged/:token   drop a preview
  *   POST   /api/plugins/-/install/error-context   the masked context packet of a failed step, for "Ask an agent to fix this" (#236)
  *
@@ -27,6 +27,8 @@ import { licenseState } from '../../license/runtime.js';
 import { forbidden, isPersonAuth } from '../../users/identity.js';
 import { buildErrorContext, errorContextInput, errorContextPrompt } from '../../error-context.js';
 import { TIMON_HOME } from '../../paths.js';
+import { auditRequest } from '../../users/audit-actor.js';
+import { recordPluginSpawnApprover } from '../../plugins/spawn-approver.js';
 
 const KEY = 'timon.pluginInstallSources';
 
@@ -92,6 +94,12 @@ const confirmSchema = z.object({
     secrets: vaultSecretLines,
     hosts: vaultHostLines,
   }).strict()).max(MAX_BUNDLE_CHILDREN).optional(),
+  /**
+   * The "Start missions" box of a plugin declaring `missions:spawn`, ticked: its
+   * id goes into `pluginPolicy.spawn.approved` with the install. Absent or
+   * `false`: nothing is written.
+   */
+  approveSpawn: z.boolean().optional(),
 }).strict();
 const tokenSchema = z.string().regex(/^[a-f0-9]{48}$/);
 
@@ -186,14 +194,20 @@ export function registerInstallRoutes(router: Router): void {
   router.post(`${PLUGIN_INSTALL_PREFIX}/confirm`, async (req, res) => {
     if (!requireAppSuperadmin(req, res)) return;
     const body = confirmSchema.safeParse(req.body ?? {});
-    if (!body.success) return void res.status(400).json({ error: 'invalid-body', message: 'expected `{ token, confirm: true, authorizeExec?: string[], authorizeExecChildren?: [{ id, pkg, version, paths }], vault?: { secrets, hosts }, vaultChildren?: [{ id, pkg, version, secrets, hosts }] }`' });
+    if (!body.success) return void res.status(400).json({ error: 'invalid-body', message: 'expected `{ token, confirm: true, authorizeExec?: string[], authorizeExecChildren?: [{ id, pkg, version, paths }], vault?: { secrets, hosts }, vaultChildren?: [{ id, pkg, version, secrets, hosts }], approveSpawn?: boolean }`' });
     try {
       const result = await sourcesOf(req.app).installStaged(body.data.token, {
         authorizeExec: body.data.authorizeExec,
         authorizeExecChildren: body.data.authorizeExecChildren,
         vault: body.data.vault,
         vaultChildren: body.data.vaultChildren,
+        approveSpawn: body.data.approveSpawn,
       });
+      if (result.spawnApproved) {
+        // Its missions run on the subscription of the person who ticked the box (`spawn-approver.ts`).
+        if (req.auth?.user) recordPluginSpawnApprover(result.id, req.auth.user.id);
+        auditRequest(req, 'plugins.spawn.approve', result.id);
+      }
       // Installed with its permissions agreed, but held back until the licence
       // includes White Label: said like a refusal, or the install card would
       // announce as done a layout the interface never shows.
@@ -213,6 +227,8 @@ export function registerInstallRoutes(router: Router): void {
         vaultChildren: result.vaultChildren,
         /** Child by child, the programs this click allowlisted — or why it allowlisted none. `null` without `authorizeExecChildren`. */
         authorizeExecChildren: result.authorizeExecChildren,
+        /** The id is in `pluginPolicy.spawn.approved`: this click allowed it to start missions. */
+        spawnApproved: result.spawnApproved,
       });
     } catch (err) { sendError(res, err, 'install'); }
   });

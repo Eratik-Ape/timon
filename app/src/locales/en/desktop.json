@@ -20,7 +20,10 @@
       "cut": "Cut",
       "copy": "Copy",
       "paste": "Paste",
-      "selectAll": "Select All"
+      "selectAll": "Select All",
+      "openLink": "Open in browser",
+      "openLinkInTimon": "Open in Timon's browser",
+      "copyLink": "Copy link"
     },
     "tray": {
       "iconMissing": "The notification area icon could not be loaded.",

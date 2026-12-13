@@ -36,7 +36,7 @@ import {
 } from './browser-profiles.js';
 import { projectOfTask, registeredProjects, resolveBrowserProject, taskIdOfSource } from './browser-project.js';
 import { resolveMissionCwd } from './mission-cwd.js';
-import { noteToolCalls, noteToolResults, projectSeriesIds, type WriteScope } from './cross-project-writes.js';
+import { noteToolCalls, noteToolResults, projectSeriesIds, writeTargetsOf, type WriteScope } from './cross-project-writes.js';
 import { markGoogleToolResults, noteGoogleToolUses } from './google-content.js';
 import { dropAgentMemory, holdAgentMemory, restoreAgentMemory } from './agent-memory-trash.js';
 import { listProjects, readRoles, writeRoles, readProjectMemory } from './projects.js';
@@ -69,6 +69,7 @@ import type { FenceTarget } from './host/isolation.js';
 import { missionUploadScope, type MissionUploadScope } from './host/mission-upload.js';
 import { journalDirectSkillReads } from './skill-reads.js';
 import { clearToolLoop, noteToolLoop, toolLoopWarning } from './tool-loop-guard.js';
+import { clearUsage, noteSteps, noteTokens, usageWarning, type UsageTrip } from './usage-guard.js';
 import {
   getBackend, backendMetadata, assertBackendEnabled, backendForModel, catalogBackend, catalogClaimsModel, asBackendName,
   ASSISTANT_DELTA, HOST_REQUEST, HOST_REQUEST_CANCELLED, PROVIDER_RETRY, backendCapabilities, backendNames, canReadSkillOnDemand, defaultBackendName, implicitBackendName, nativeRewindStrategy,
@@ -115,7 +116,7 @@ import {
 } from './resources.js';
 import {
   fencePreflight, fenceRefusal, fenceRefusalInOutput, fenceRefusalMessage, fenceSuspicionMessage, launchFenceNeeds,
-  pathlessRefusalIn, toolResultTexts, FENCE_SETTING, type FenceRefusal, type FenceSuspicion,
+  pathlessRefusalIn, toolResultEntries, toolResultTexts, FENCE_SETTING, type FenceRefusal, type FenceSuspicion,
 } from './fence-refusal.js';
 import { getHost, type Host } from './host/index.js';
 import {
@@ -127,6 +128,7 @@ import { processHandle, remoteHandle, type MissionHandle, type RemoteMissionHand
 import { parseResumeState, serializeResumeState } from './backends/remote-session.js';
 import { applyMissionMcpServers } from './mission-mcp-servers.js';
 import { conversionBackendRefusal, conversionMissionById, conversionToolCardRefusal, isConversionSource } from './users/conversion-mission.js';
+import { isReadOnlySource, READ_ONLY_PERMISSION_MODE, readOnlyBackendRefusal } from './read-only-mission.js';
 import { issueMissionApiToken, ownerForSpawn, PLUGIN_OWNER_PREFIX } from './users/api-tokens.js';
 import { missionEgressEnv } from './egress/service.js';
 import { baseBackendId, isAccountInstanceId, splitBackendInstance } from './backends/instance-id.js';
@@ -408,9 +410,11 @@ export type RunningAgent = {
    *      included → `failed`, with the cause observed on the stream
    *    - 'loop': the tool loop breaker (`tool-loop-guard.ts`) → `failed`,
    *      cause `tool_loop` (not replayed: it would loop again)
+   *    - 'step_limit' / 'token_budget': the opt-in ceilings (`usage-guard.ts`) →
+   *      `failed`, causes `step_limit` / `token_budget` (not replayed)
    *  undefined = unsolicited exit → fall back to the exit code (exit 0
    *  = completed, ≠ 0 = crash → failed). */
-  terminationIntent?: 'idle' | 'hung' | 'budget' | 'stopped' | 'interrupted' | 'bounced' | 'loop';
+  terminationIntent?: 'idle' | 'hung' | 'budget' | 'stopped' | 'interrupted' | 'bounced' | 'loop' | 'step_limit' | 'token_budget';
   /** The CLI process itself (the spawned pid, except behind a Windows
    *  `.cmd` shim) and its direct children once its MCP servers were up. What
    *  appears under the CLI after that is work the mission started (cf.
@@ -437,6 +441,8 @@ export type RunningAgent = {
   uploadScope?: MissionUploadScope | null;
   /** Fence refusals already recorded for this process, by path (`noteFenceRefusalIn`). */
   fenceRefusals?: Map<string, FenceRefusal>;
+  /** Tool calls of this process by id, to know what produced an output (`noteFenceToolCalls`). */
+  fenceToolCalls?: Map<string, { mcp: boolean; readOnly: boolean }>;
   /** A refusal naming no path was already said for this process (`noteFenceSuspicionIn`). */
   fenceSuspected?: boolean;
   /** Model requested DURING an active turn, to apply at `result`. A hot
@@ -2698,6 +2704,10 @@ async function spawnTurn(args: {
   if (missionRow?.permission_mode_override) {
     cfg.permission_mode = missionRow.permission_mode_override;
   }
+  // A read-only mission (plugin API 31) writes nothing, whoever set a mode since:
+  // the agent, the mission row, a person. Read at every turn, like the conversion's mark.
+  const readOnlyMission = isReadOnlySource(missionRow?.source_meta);
+  if (readOnlyMission) cfg.permission_mode = READ_ONLY_PERMISSION_MODE;
   // SUBSCRIPTION ACCOUNT (TODO #52). Checked here, on every turn, because this
   // is where every launch path crosses: an account deleted, signed out or
   // taken away from the owner since the last turn stops the mission with its
@@ -2772,6 +2782,15 @@ async function spawnTurn(args: {
   const readOnlyTools = isConversionSource(missionRow?.source_meta);
   // No screen either: `providerMcpPlan` leaves the computer server out, so the preamble must not describe it.
   if (readOnlyTools) { cfg.mcp_servers = []; cfg.computer_use = false; }
+  // A read-only mission reaches no MCP server either: Timon's own tools write
+  // through the API, an agent's server or a connector could write anywhere.
+  // The tool that leaves Claude Code's plan mode is refused too: an approved plan would switch the
+  // session to a writing mode without a relaunch. A dialect that knows no such tool ignores the name.
+  if (readOnlyMission) {
+    cfg.mcp_servers = [];
+    cfg.computer_use = false;
+    cfg.disallowed_tools = [...new Set([...(cfg.disallowed_tools ?? []), 'ExitPlanMode'])];
+  }
   // Least-privilege for EXTERNAL claude.ai connectors (Gmail, Drive, a
   // notes connector…) on TASK missions. These connectors are enabled-by-default on
   // the claude CLI side and can ONLY be cut via excluded_mcp_servers; the
@@ -2784,22 +2803,25 @@ async function spawnTurn(args: {
   // TIMON_VAULT_MCP_SERVER. Opt-in per role: to give another connector to
   // the librarian/researcher, add its id to that role's mcp_servers. Gated on task_id: only task workers are restricted; the
   // orchestrator (wake/chat) keeps its config intact.
-  if (missionRow?.task_id || readOnlyTools) {
+  if (missionRow?.task_id || readOnlyTools || readOnlyMission) {
     const wanted = new Set(cfg.mcp_servers ?? []);
     // No always-on connector for a conversion either (TODO #471): a notes connector can write, and a
     // `bypassPermissions` or `auto` agent would let an injection read in the recording do it.
     const externalsToExclude = externalConnectorsToCut(listMcp(), {
-      wanted, kept: configuredVaultMcpServer(), readOnly: readOnlyTools,
+      wanted, kept: configuredVaultMcpServer(), readOnly: readOnlyTools || readOnlyMission,
     });
     if (externalsToExclude.length) {
       cfg.excluded_mcp_servers = [...new Set([...(cfg.excluded_mcp_servers ?? []), ...externalsToExclude])];
-      console.log(`[spawn] ${missionRow?.task_id ? `task ${missionRow.task_id.slice(0, 8)}` : `conversion ${missionId.slice(0, 8)}`} (${agentName}): ${externalsToExclude.length} external connector(s) excluded [${externalsToExclude.join(', ')}]`);
+      const what = missionRow?.task_id ? `task ${missionRow.task_id.slice(0, 8)}` : `${readOnlyMission ? 'read-only mission' : 'conversion'} ${missionId.slice(0, 8)}`;
+      console.log(`[spawn] ${what} (${agentName}): ${externalsToExclude.length} external connector(s) excluded [${externalsToExclude.join(', ')}]`);
     }
   }
   // allowed_tools: agent config + each active skill's frontmatter +
   // per-spawn extras. This way a skill (e.g. timon-task) carries its own
   // permission prerequisites without duplicating them on every agent.
-  {
+  // A read-only mission keeps none: a pre-allowed write tool must not outlive the `plan` mode.
+  if (readOnlyMission) cfg.allowed_tools = [];
+  else {
     const grants = missionGrants(agentName, cfg, forcedSkills, missionRow?.extra_allowed_tools);
     if (grants.length) cfg.allowed_tools = [...new Set([...(cfg.allowed_tools ?? []), ...grants])];
   }
@@ -2811,6 +2833,9 @@ async function spawnTurn(args: {
   // launch without a shell and file writes does not run the conversion at all.
   const confinement = readOnlyTools ? conversionBackendRefusal(backend.name) : null;
   if (confinement) throw new Error(confinement);
+  // Same for a read-only mission: a backend that cannot keep it read-only does not run it at all.
+  const readOnlyRefusal = readOnlyMission ? readOnlyBackendRefusal(backend.name) : null;
+  if (readOnlyRefusal) throw new Error(readOnlyRefusal);
   // A pre-allow the CLI will drop must not fail in silence: an autonomous
   // mission would only show it as a denied card in the daemon log.
   reportInertShellPreallow({
@@ -2849,7 +2874,8 @@ async function spawnTurn(args: {
     ...(tmpDir && !readOnlyTools ? { tmpDir } : {}),
     ...(readOnlyTools ? {} : extraDirsOpt(agentName, cfg.project ?? projectFromCwd(cfg.cwd) ?? null, missionId)),
     // A backend that cannot use Timon's MCP servers is not handed them.
-    ...(backendCapabilities(backend.name).timonMcp ? {} : { timonMcp: false }),
+    // Nor a read-only mission: Timon's own tools write through the API.
+    ...(backendCapabilities(backend.name).timonMcp && !readOnlyMission ? {} : { timonMcp: false }),
     ...(readOnlyTools ? { readOnlyTools: true } : {}),
     ...(args.agentCommand ? { agentCommand: true } : {}),
   };
@@ -3185,7 +3211,7 @@ async function spawnTurn(args: {
       const intent = agent.terminationIntent;
       const status: 'completed' | 'failed' | 'terminated' =
         intent === 'idle' || intent === 'stopped' || intent === 'interrupted' ? 'terminated'
-          : intent === 'hung' || intent === 'budget' || intent === 'bounced' || intent === 'loop' ? 'failed'
+          : intent === 'hung' || intent === 'budget' || intent === 'bounced' || intent === 'loop' || intent === 'step_limit' || intent === 'token_budget' ? 'failed'
             : failed ? 'failed' : 'completed';
       // Death cause, on the same grid as the status above:
       //  - completed           → none (clean end, the task isn't
@@ -3213,6 +3239,8 @@ async function spawnTurn(args: {
           : intent === 'hung' ? 'timeout'
           : intent === 'budget' ? 'turn_budget'
           : intent === 'loop' ? 'tool_loop'
+          : intent === 'step_limit' ? 'step_limit'
+          : intent === 'token_budget' ? 'token_budget'
             // `interrupted` before `idle`/`stopped`: the human gesture must
             // stay legible on the Kanban, and it's not replayable.
             : intent === 'interrupted' ? 'stopped'
@@ -3278,6 +3306,7 @@ async function spawnTurn(args: {
 function endMissionLeftovers(missionId: string, exited: RunningAgent): void {
   // The mission is over for good: so are the counts of its tool loop breaker.
   clearToolLoop(missionId);
+  clearUsage(missionId);
   if (!exited.leftoverMark) return;
   const prefix = missionMarkPrefix(missionId);
   const liveMark = () => running.get(missionId)?.leftoverMark;
@@ -4979,10 +5008,10 @@ function logFenceRefused(missionId: string, refusal: FenceRefusal, why: string |
  * process. Null when the launch was not fenced, or when nothing in the output
  * is a path the fence refuses and the daemon may reach (`fenceRefusalInOutput`).
  */
-function noteFenceRefusalIn(agent: RunningAgent, output: string): FenceRefusal | null {
+function noteFenceRefusalIn(agent: RunningAgent, output: string, readOnly = false): FenceRefusal | null {
   const fence = agent.fence;
   if (fence?.state !== 'fenced') return null;
-  const found = fenceRefusalInOutput(output, fence.policy);
+  const found = fenceRefusalInOutput(output, fence.policy, { readOnly });
   if (!found) return null;
   const seen = agent.fenceRefusals ?? new Map<string, FenceRefusal>();
   agent.fenceRefusals = seen;
@@ -4998,6 +5027,25 @@ function noteFenceRefusalIn(agent: RunningAgent, output: string): FenceRefusal |
   seen.set(found.path, refusal);
   logFenceRefused(agent.missionId, refusal);
   return refusal;
+}
+
+/**
+ * Remembers what each tool call of an `assistant` event is, so its result can be read
+ * accordingly: the output of an MCP tool (`mission_status` carries another mission's text) is
+ * never scanned, and a call that writes nothing cannot have been refused a write.
+ */
+function noteFenceToolCalls(agent: RunningAgent, payload: unknown): void {
+  const content = (payload as { message?: { content?: unknown } } | null)?.message?.content;
+  if (!Array.isArray(content)) return;
+  const calls = agent.fenceToolCalls ?? new Map<string, { mcp: boolean; readOnly: boolean }>();
+  agent.fenceToolCalls = calls;
+  for (const block of content as Array<{ type?: unknown; id?: unknown; name?: unknown; input?: unknown }>) {
+    if (block?.type !== 'tool_use' || typeof block.id !== 'string' || typeof block.name !== 'string') continue;
+    if (calls.size >= 200) calls.delete(calls.keys().next().value as string);
+    let readOnly = false;
+    try { readOnly = writeTargetsOf(block.name, block.input, agent.writeScope?.cwd ?? process.cwd()).length === 0; } catch { /* unknown shape: not read-only */ }
+    calls.set(block.id, { mcp: block.name.startsWith('mcp__'), readOnly });
+  }
 }
 
 /** At most this many paths refused by the fence are said per process (`noteFenceRefusalIn`). */
@@ -7146,6 +7194,24 @@ function guardToolLoop(agent: RunningAgent, type: string, payload: unknown): voi
 }
 
 /**
+ * The opt-in ceilings of `usage-guard.ts`, on the same pattern as the tool loop
+ * breaker: a warning steered into the running turn at 80 %, the stop at 100 %.
+ */
+function guardUsage(agent: RunningAgent, trip: UsageTrip | null): void {
+  if (!trip || agent.terminationIntent || agent.switching) return;
+  const label = `[usage-guard] mission ${agent.missionId.slice(0, 8)} (${agent.agentName}) ${trip.kind} ${trip.used}/${trip.limit}`;
+  if (trip.verdict === 'warn') {
+    console.warn(`${label} → warned`);
+    void steerMission(agent.missionId, usageWarning(trip), { kind: 'system', from: 'orchestrator', mission_id: agent.missionId })
+      .catch((err: unknown) => console.warn(`[usage-guard] could not warn mission ${agent.missionId.slice(0, 8)}: ${(err as Error).message}`));
+    return;
+  }
+  console.warn(`${label} → SIGTERM`);
+  agent.terminationIntent = trip.kind === 'steps' ? 'step_limit' : 'token_budget';
+  try { agent.handle.kill('SIGTERM'); } catch { /* already dead */ }
+}
+
+/**
  * Tool uses an ACP agent (or pi) asks about: the mission's permission mode
  * answers first, as it does for claude's `timon_ask` MCP on
  * `POST /api/permissions/request` (`permissionModeVerdict`): `bypassPermissions`
@@ -7550,6 +7616,11 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   // on: the 30-day retention and a disconnect erase them by that mark.
   if (type === 'assistant') noteGoogleToolUses(agent.missionId, payload);
   else if (type === 'user') stored = markGoogleToolResults(agent.missionId, stored);
+  // What the previous `result` saved, read before this one replaces it (token budget baseline).
+  const tokenBudget = settingNum('TIMON_MISSION_TOKEN_BUDGET');
+  const prior = type === 'result' && tokenBudget > 0 ? dbApi.getMission(agent.missionId) : undefined;
+  const priorTokensIn = prior?.tokens_in ?? 0;
+  const priorTokensOut = prior?.tokens_out ?? 0;
   const row = type === 'assistant' || type === 'result' ? db.transaction(() => {
     // Keep the journal and the mission total together if the daemon stops mid-write.
     const event = dbApi.insertEvent(agent.missionId, type, stored);
@@ -7575,12 +7646,31 @@ function processEvent(agent: RunningAgent, ev: NormalizedEvent): void {
   if (type === 'assistant') noteToolCalls(agent.missionId, agent.writeScope ?? null, payload);
   else if (type === 'user') noteToolResults(agent.missionId, payload);
   if (type === 'assistant' || type === 'user') guardToolLoop(agent, type, payload);
+  guardUsage(agent, noteSteps(agent.missionId, type, payload, settingNum('TIMON_MAX_STEPS_PER_TURN')));
+  if (type === 'result') {
+    // A result with `usage_scope: 'session'` counts its session's tokens from the start, the others count
+    // the turn. The figures saved at the previous result stand in as the baseline of such a mission whose
+    // counts were lost to a restart.
+    const result = payload as { usage?: { input_tokens?: number; output_tokens?: number }; usage_scope?: unknown } | null;
+    const usage = result?.usage;
+    if (tokenBudget > 0 && usage) {
+      guardUsage(agent, noteTokens(agent.missionId, usage, tokenBudget, {
+        cumulative: result?.usage_scope === 'session',
+        baseline: { input: priorTokensIn, output: priorTokensOut },
+      }));
+    }
+  }
   // A path the fence refused, in what a tool printed: the turn goes on, but the thread names the fence
   // right after the output that met it, instead of only when a turn bounces (TODO #1167). Outside a
   // turn a tool output is history, not something this process just met.
   if (type === 'user' && agent.turnActive && agent.fence?.state === 'fenced') {
-    for (const text of toolResultTexts(payload)) if (noteFenceRefusalIn(agent, text)) break;
+    for (const { id, text } of toolResultEntries(payload)) {
+      const call = id ? agent.fenceToolCalls?.get(id) : undefined;
+      if (call?.mcp) continue;
+      if (noteFenceRefusalIn(agent, text, call?.readOnly ?? false)) break;
+    }
   }
+  if (type === 'assistant' && agent.fence?.state === 'fenced') noteFenceToolCalls(agent, payload);
   if (type === 'result') {
     // Turn just finished. Persistent backends (claude) stay alive
     // waiting for the next user message — the mission row stays in

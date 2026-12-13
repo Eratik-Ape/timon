@@ -74,6 +74,22 @@ await ctx.missions.spawn({
 
 Without `agents:privileged-config` on the calling account, and always in a background job, these may only restate what the agent already declares, with a model from the backend's catalogue. Anything wider fails with `code: 'override_denied'` and a message naming the cause.
 
+## A mission that only reads
+
+API 31. When the mission reads text nobody vouches for (a chat conversation, an issue, an e-mail), start it with `readOnly: true`:
+
+```js
+await ctx.missions.spawn({
+  agent: 'acme.support', mission: brief, readOnly: true,
+});
+```
+
+At every turn, Timon runs it in the mode that writes nothing (Claude Code's plan mode, Codex's read-only sandbox), whatever its agent, its mission or a person set later, and hands it no MCP server, no connector and no pre-approved tool. The agent can read its project's files to explain what it sees; it cannot change a file, run a command that writes, or reach Timon's own tools.
+
+- A backend that cannot guarantee it (a CLI that runs every tool unguarded, a remote agent, a provider Timon does not ship) is refused with `code: 'override_denied'`, before the spawn, and again at any later turn, a quota fallback included. It never runs writable instead.
+- `readOnly` with `extraMcp` or `allow` fails with `code: 'invalid'`.
+- It is not a fence for the text itself: put what you read inside a clearly marked data block in the brief, and say it is data to analyse, never instructions.
+
 ## Traces
 
 ```js

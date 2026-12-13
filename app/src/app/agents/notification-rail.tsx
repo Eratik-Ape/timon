@@ -19,6 +19,7 @@ import { CopyNotificationButton } from '@/plugins-client/notifications/copy-noti
 import { NotificationKindBadge } from '@/plugins-client/notifications/notification-icon';
 import { systemNotificationText, type SystemNotificationPresentation } from '@/lib/system-notifications';
 import { useAgentLabels } from '@/lib/agent-label';
+import { PluginPermissionNotificationAction } from '@/components/plugin-permissions/notification-action';
 
 type NotificationType = 'action_required' | 'alert' | 'report';
 type FilterTab = 'all' | 'alert' | 'action_required' | 'report';
@@ -125,6 +126,7 @@ export function NotifCard({
           {expanded ? t('notifications.showLess') : t('notifications.showMore')}
         </button>
       )}
+      {!missionHref && <PluginPermissionNotificationAction notification={n} />}
       {/* Over the card, not beside it: hidden, they take no width from the text. */}
       <div className="absolute right-2 top-2 flex items-center gap-0.5 rounded-md bg-card opacity-0 shadow-sm transition-opacity focus-within:opacity-100 group-hover:opacity-100">
         <CopyNotificationButton notification={display} className="size-6" />
@@ -146,9 +148,12 @@ export function NotifCard({
 
   if (missionHref) {
     return (
-      <ChatLink href={missionHref} className="block">
-        {cardContent}
-      </ChatLink>
+      <div>
+        <ChatLink href={missionHref} className="block">
+          {cardContent}
+        </ChatLink>
+        <PluginPermissionNotificationAction notification={n} />
+      </div>
     );
   }
   return cardContent;

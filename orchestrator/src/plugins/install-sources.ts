@@ -61,6 +61,8 @@ import {
   applyVaultGrants, planChildVaultGrants, planVaultGrants, pluginVaultRequests, rollbackVaultGrants, vaultRequestsKey, VaultGrantError,
   type ChildVaultConsent, type PluginVaultRequests, type VaultConsent, type VaultGranted, type VaultGrantPlan, type VaultGrantUndo,
 } from './vault-grants.js';
+import { declaresSpawn, spawnApprovalView, type SpawnApprovalView } from './spawn-approval.js';
+import { grantPluginPolicyScope, PluginPolicyGrantError, withdrawPluginPolicyScope } from './policy-grants.js';
 import { boundPluginPackage, pluginPackageChanged, settlePluginPackage, signsUnsignedCopy, type PluginPackage } from './package-binding.js';
 import { DEFAULT_TAR_LIMITS, extractTarGz, readTarGz, TarError, type TarLimits } from './tar-reader.js';
 import { extractZip, isZip, ZipError } from './zip-reader.js';
@@ -209,6 +211,12 @@ export type PluginPreview = {
    * install (`vault`, `vault-grants.ts`).
    */
   vault: PluginVaultRequests | null;
+  /**
+   * The manifest declares `missions:spawn`: where the plugin stands, and the quota
+   * every plugin shares. The superadmin may allow it with the install
+   * (`approveSpawn`, written by `policy-grants.ts`). `null` when it does not declare it.
+   */
+  spawn: SpawnApprovalView | null;
   /** `kind: bundle` only: its `contains`, each with what it names. Empty otherwise. */
   children: BundleChildPreview[];
   /** `kind: team` only: the agents its document will create, read before anything lands. */
@@ -315,6 +323,7 @@ const ARCHIVE_RE = /\.(tgz|tar\.gz)$/i;
 const ZIP_RE = /\.zip$/i;
 const GZIP_MAGIC = [0x1f, 0x8b] as const;
 const TOKEN_RE = /^[a-f0-9]{48}$/;
+const SPAWN_SCOPE = { kind: 'missions:spawn' } as const;
 const SKIPPED_NAMES = new Set(['node_modules', 'package.json', 'package-lock.json']);
 /** A relative local spec, the only kind a sibling can be laid back for. */
 const RELATIVE_LOCAL_SPEC = /^(file:)?\.{1,2}[\\/]/;
@@ -473,8 +482,16 @@ export class PluginInstallSources {
   /** The confirmation click. Same `addPlugin` as `timon plugin add`. */
   async installStaged(
     token: string,
-    opts: { authorizeExec?: readonly string[]; authorizeExecChildren?: readonly ChildExecConsent[]; vault?: VaultConsent; vaultChildren?: readonly ChildVaultConsent[] } = {},
-  ): Promise<AddResult & { vaultGranted: VaultGranted | null; vaultChildren: ChildVaultOutcome[] | null; authorizeExecChildren: ChildExecOutcome[] | null }> {
+    opts: {
+      authorizeExec?: readonly string[]; authorizeExecChildren?: readonly ChildExecConsent[]; vault?: VaultConsent; vaultChildren?: readonly ChildVaultConsent[];
+      /** The sheet's "Start missions" box was ticked: the id goes into `pluginPolicy.spawn.approved` with the install. */
+      approveSpawn?: boolean;
+    } = {},
+  ): Promise<AddResult & {
+    vaultGranted: VaultGranted | null; vaultChildren: ChildVaultOutcome[] | null; authorizeExecChildren: ChildExecOutcome[] | null;
+    /** The id was written into `pluginPolicy.spawn.approved` by this click. */
+    spawnApproved: boolean;
+  }> {
     this.sweep();
     const staged = TOKEN_RE.test(token) ? this.staged.get(token) : undefined;
     if (!staged) throw new PluginSourceError(404, 'expired', 'this preview has expired — pick the plugin again');
@@ -505,6 +522,16 @@ export class PluginInstallSources {
         throw err;
       }
     }
+    // Refused before anything is written: a box the manifest gives no ground for, or an id the operator refused.
+    const approveSpawn = opts.approveSpawn === true;
+    if (approveSpawn) {
+      if (!parsed.ok || !declaresSpawn(parsed.manifest)) {
+        throw new PluginSourceError(400, 'not-declared', 'this plugin does not declare `missions:spawn`: there is nothing to allow');
+      }
+      if (spawnApprovalView(parsed.manifest.id, 'unsigned', { file: configFile }).state === 'denied') {
+        throw new PluginSourceError(409, 'spawn-denied', `\`${parsed.manifest.id}\` is listed in \`pluginPolicy.spawn.denied\` — remove it from timon.config.json first`);
+      }
+    }
     let added: string[] = [];
     if (opts.authorizeExec !== undefined && parsed.ok) {
       try {
@@ -523,26 +550,36 @@ export class PluginInstallSources {
     // Written before npm runs, so the plugin's first job already finds them.
     let vaultUndo: VaultGrantUndo | null = null;
     let vaultGranted: VaultGranted | null = null;
-    if (vaultPlan) {
+    // `true` once this click wrote the approval: the file did not hold it before.
+    let spawnWritten = false;
+    if ((vaultPlan || approveSpawn) && parsed.ok) {
       try {
         // Now, not at the loader's next pass: that pass would take this consent
         // for what the previous package held, and withdraw it.
-        if (takenOver && parsed.ok) {
-          settlePluginPackage(vaultPlan.pluginId, {
+        if (takenOver) {
+          settlePluginPackage(parsed.manifest.id, {
             ...this.packageOf(staged.pkg, staged.dir),
             secretSettings: parsed.manifest.settings.filter((s) => s.type === 'secret').map((s) => s.key),
           }, configFile);
         }
-        ({ undo: vaultUndo, granted: vaultGranted } = applyVaultGrants(vaultPlan, configFile));
+        if (vaultPlan) ({ undo: vaultUndo, granted: vaultGranted } = applyVaultGrants(vaultPlan, configFile));
+        if (approveSpawn) spawnWritten = !grantPluginPolicyScope(parsed.manifest, SPAWN_SCOPE, { file: configFile }).before;
       } catch (err) {
         removeAllowEntries(added, configFile);
+        if (vaultUndo) rollbackVaultGrants(vaultUndo, configFile);
         if (err instanceof VaultGrantError) throw new PluginSourceError(err.status, err.code, err.message);
+        if (err instanceof PluginPolicyGrantError) throw new PluginSourceError(err.status, err.code, err.message);
         throw err;
       }
     }
     const rollback = (): void => {
       removeAllowEntries(added, configFile);
       if (vaultUndo) rollbackVaultGrants(vaultUndo, configFile);
+      if (spawnWritten && parsed.ok) {
+        try { withdrawPluginPolicyScope(parsed.manifest, SPAWN_SCOPE, { file: configFile }); } catch (err) {
+          console.warn(`[plugins] ${parsed.manifest.id}: mission approval not withdrawn — ${(err as Error).message}`);
+        }
+      }
     };
     // Consumed before npm runs: a double click must not install twice.
     this.staged.delete(token);
@@ -552,11 +589,12 @@ export class PluginInstallSources {
       // The plugin did not land: the authorization was for it, not for the machine.
       if (result.refused !== null) {
         rollback();
-        return { ...result, vaultGranted: null, vaultChildren: null, authorizeExecChildren: null };
+        return { ...result, vaultGranted: null, vaultChildren: null, authorizeExecChildren: null, spawnApproved: false };
       }
       return {
         ...result,
         vaultGranted,
+        spawnApproved: approveSpawn,
         vaultChildren: childGrants && this.grantChildren(childGrants, result, configFile),
         authorizeExecChildren: childExec && await this.grantChildExec(childExec, result, configFile),
       };
@@ -977,6 +1015,9 @@ export class PluginInstallSources {
       provider: manifest ? providerPreview(manifest) : null,
       dictation: manifest ? dictationPreview(manifest) : null,
       vault: manifest ? pluginVaultRequests(manifest, { takenOver }) : null,
+      spawn: manifest && declaresSpawn(manifest)
+        ? spawnApprovalView(manifest.id, signature.state === 'signed' ? 'signed' : 'unsigned', { takenOver, file: this.opts.configFile })
+        : null,
       children: manifest?.kind.includes('bundle') ? this.readChildren(source, manifest).map((c) => c.preview) : [],
       team: team?.document ? teamPreview(team.document) : null,
       licenseRequired: manifest?.license.required ?? false,

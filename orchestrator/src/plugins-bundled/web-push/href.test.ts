@@ -47,12 +47,17 @@ test("a new outbound host opens the mission's chat on its Network view", () => {
 test('anything that is not a well-formed consent anchor keeps its old meaning', () => {
   assert.equal(notificationHref({ ...none, anchor: 'plugin-secret:acme:lower_case' }), null);
   assert.equal(notificationHref({ ...none, anchor: 'plugin-secret::API_KEY' }), null);
-  assert.equal(notificationHref({ ...none, anchor: 'plugin-spawn:acme' }), null);
+  assert.equal(notificationHref({ ...none, anchor: 'plugin-spawn:' }), null);
   assert.equal(notificationHref({ ...none, anchor: '/settings' }), '/settings');
   assert.equal(
     notificationHref({ mission_id: 'm1', task_id: null, anchor: 'plugin-secret:acme:API_KEY' }),
     '/chat?mission=m1&highlight=plugin-secret%3Aacme%3AAPI_KEY',
   );
+});
+
+test("a plugin's mission card opens its sheet in the gallery, where it is allowed", () => {
+  assert.equal(notificationHref({ ...none, anchor: 'plugin-spawn:acme-bot' }), '/plugins?plugin=acme-bot');
+  assert.equal(notificationHref({ ...none, anchor: 'plugin-spawn:@acme/x' }), '/plugins?plugin=%40acme%2Fx');
 });
 
 test('a proposed GitHub publication opens its dialog, named by project and id', () => {

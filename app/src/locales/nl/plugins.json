@@ -374,6 +374,19 @@
       "uploadArchive": "Een archief versturen vanaf deze computer…",
       "hintRemote": "Een plug-inmap of het .tgz- of .zip-archief ervan op de machine waarmee dit venster is verbonden, of een archief verstuurd vanaf deze computer. Je ziet de details voordat er iets wordt geïnstalleerd."
     },
+    "spawn": {
+      "title": "Missies starten",
+      "lead": "Elke missie die het start, gebruikt de AI-abonnementen van deze computer.",
+      "quota": "Hoogstens {max, plural, one {# missie} other {# missies}} per {minutes} min, de limiet die alle plugins delen.",
+      "allow": "Toestaan dat het missies start",
+      "allowHint": "Niet aangevinkt: de eerste missie wordt geweigerd en een kaart vraagt het u. U kunt het later toestaan vanaf de detailpagina.",
+      "state": {
+        "approved": "Mag missies starten",
+        "signed": "Toegestaan door de handtekening van de uitgever",
+        "denied": "Geweigerd in timon.config.json (pluginPolicy.spawn.denied)",
+        "none": "Niet toegestaan: de missies worden geweigerd"
+      }
+    },
     "team": {
       "unsigned": "Niet ondertekend",
       "unsignedNote": "Dit pakket is niet ondertekend: de auteur is niet geverifieerd. Het bevat geen code; lees de teksten van de agents voordat je het installeert.",

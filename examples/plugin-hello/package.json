@@ -10,7 +10,7 @@
   },
   "files": ["lib", "README.md", "SIGNATURE"],
   "devDependencies": {
-    "@timon-ai/sdk": "^0.30.0"
+    "@timon-ai/sdk": "^0.31.0"
   },
   "timon": {
     "id": "plugin-hello",

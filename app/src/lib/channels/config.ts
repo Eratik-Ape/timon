@@ -34,6 +34,7 @@ export function validateChannelConfig(value: unknown): ChannelConfig {
   if (typeof secret !== 'string' || !/^[A-Z_a-z][A-Z_a-z0-9]*$/.test(secret)) throw new Error('invalid channel secret environment key');
   if (cfg.agent_routing !== undefined && (!cfg.agent_routing || typeof cfg.agent_routing !== 'object' || Array.isArray(cfg.agent_routing) || Object.values(cfg.agent_routing).some(v => typeof v !== 'string' || !v.trim()))) throw new Error('invalid channel routing');
   if (cfg.allowed_chat_ids !== undefined && (!Array.isArray(cfg.allowed_chat_ids) || cfg.allowed_chat_ids.some(v => !Number.isSafeInteger(v)))) throw new Error('invalid allowed chat ids');
+  if (cfg.forward_notifications !== undefined && !['none', 'urgent', 'all'].includes(String(cfg.forward_notifications))) throw new Error('invalid forward_notifications');
   for (const key of ['api_token_env', 'reply_url', 'reply_token_env', 'hmac_header', 'hmac_prefix']) if (cfg[key] !== undefined && typeof cfg[key] !== 'string') throw new Error(`invalid ${key}`);
   if (typeof cfg.reply_url === 'string') {
     const url = new URL(cfg.reply_url);

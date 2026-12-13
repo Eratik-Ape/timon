@@ -8,6 +8,8 @@ import { buttonVariants } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { t } from '@/lib/i18n';
 import { bellBadgeText } from '@/lib/notification-bell';
+import { PluginPermissionDialog } from '@/components/plugin-permissions/permission-dialog';
+import type { PluginPermissionTarget } from '@/lib/plugin-permission-requests';
 import type { PopoverPlacement } from '@/lib/popover-placement';
 import {
   ActionOnlyToggle,
@@ -30,6 +32,7 @@ export function NotificationBell({ placement = 'below' }: { placement?: PopoverP
   const feed = useNotificationFeed();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  const [permission, setPermission] = useState<PluginPermissionTarget | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const badge = bellBadgeText(feed.total);
@@ -37,7 +40,7 @@ export function NotificationBell({ placement = 'below' }: { placement?: PopoverP
   const close = () => setOpen(false);
 
   // A route change (a row followed, "See all") closes the panel.
-  useEffect(() => { setOpen(false); }, [pathname]);
+  useEffect(() => { setOpen(false); setPermission(null); }, [pathname]);
 
   return (
     <>
@@ -94,12 +97,21 @@ export function NotificationBell({ placement = 'below' }: { placement?: PopoverP
           actionOnly={feed.actionOnly}
           onRead={feed.markRead}
           onNavigate={close}
+          onPermissionReview={(target) => {
+            close();
+            setPermission(target);
+          }}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5"
         />
         <div className="shrink-0 px-2 pb-2 pt-1">
           <SeeAllLink onClick={close} />
         </div>
       </AnchoredPopover>
+      <PluginPermissionDialog
+        target={permission}
+        onClose={() => setPermission(null)}
+        restoreFocus={() => button.current?.focus()}
+      />
     </>
   );
 }
