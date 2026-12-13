@@ -21,6 +21,10 @@
       "label": "Show Timon announcements",
       "description": "Reads the signed list of announcements on timon-ai.com with the update check, to show them as cards at the bottom left. Same request as the update check: no licence, account or machine identifier. Off, or with the update check off: nothing is requested."
     },
+    "TIMON_BROWSER_MAX_LANES": {
+      "label": "Built-in browser: simultaneous tab sets",
+      "description": "How many tab sets one browser profile can hold at once, your own panel included. Each mission that browses takes one; a mission that finds none free is refused until another finishes. Takes effect for the next mission."
+    },
     "TIMON_MAX_LIVE_MISSIONS": {
       "label": "Live missions (soft cap)",
       "description": "Ceiling consulted by the autonomous spawners (dispatcher, wake). Human chat does not check it."
