@@ -19,7 +19,7 @@ import { noteCollectedBrowserRecording, saveBrowserRecording, stopBrowserRecordi
 import { annotationStateOf, picksOf, saveBrowserAnnotations, type BrowserAnnotationOrigin } from '../../browser-annotations.js';
 import { apiError, type ApiErrorBody } from '../../api-error.js';
 import { browserUnavailableRefusal } from '../../built-in-browser.js';
-import { browserLaneMode, MAIN_BROWSER_LANE, missionLaneId, missionLanes, type BrowserLaneMode } from '../../native-browser-lanes.js';
+import { browserLaneMode, browserMaxLanes, MAIN_BROWSER_LANE, missionLaneId, missionLanes, type BrowserLaneMode } from '../../native-browser-lanes.js';
 import { bus, type BusEvent } from '../../bus.js';
 
 // `annotateHighlight` shows a stored selector again: a rectangle comes back, never the page's words.
@@ -151,9 +151,12 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
   unavailable?: () => Promise<ApiErrorBody>;
   /** The TIMON_BROWSER_LANES setting by default. */
   laneMode?: () => BrowserLaneMode;
+  /** The TIMON_BROWSER_MAX_LANES setting by default. */
+  maxLanes?: () => number;
 } = {}): NativeBrowserRoutes {
   const call = deps.call ?? callNativeBrowser;
   const laneMode = deps.laneMode ?? browserLaneMode;
+  const maxLanes = deps.maxLanes ?? browserMaxLanes;
   const unavailable = deps.unavailable ?? (() => browserUnavailableRefusal());
   // The provider layer only knows that nobody answered; this one says who should have, and how to repair it.
   const explained = async (body: ApiErrorBody): Promise<ApiErrorBody> => (body.code === 'browser_desktop_unavailable' ? unavailable() : body);
@@ -188,7 +191,7 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
     if (pending) return pending;
     const work = (async () => {
       await call(profile.id, { action: 'start', commandActor: 'agent' });
-      const result = await call(profile.id, { action: 'laneOpen', laneId, commandActor: 'agent' });
+      const result = await call(profile.id, { action: 'laneOpen', laneId, maxLanes: maxLanes(), commandActor: 'agent' });
       lanes.remember(missionId, { profileId: profile.id, laneId });
       return result;
     })();

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { settingStr } from './settings.js';
+import { settingInt, settingStr } from './settings.js';
 
 /**
  * Browser lanes: several missions on one profile share its session (sign-ins, site data)
@@ -19,6 +19,13 @@ const laneModeSchema = z.enum(['per-mission', 'shared']);
 export function browserLaneMode(): BrowserLaneMode {
   const parsed = laneModeSchema.safeParse(settingStr(BROWSER_LANES_SETTING));
   return parsed.success ? parsed.data : 'per-mission';
+}
+
+export const BROWSER_MAX_LANES_SETTING = 'TIMON_BROWSER_MAX_LANES';
+
+/** How many lanes one profile may hold, the panel's included. The desktop enforces it and bounds it again. */
+export function browserMaxLanes(): number {
+  return settingInt(BROWSER_MAX_LANES_SETTING);
 }
 
 /**

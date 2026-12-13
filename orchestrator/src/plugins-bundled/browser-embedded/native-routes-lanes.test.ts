@@ -149,6 +149,15 @@ function missionOn(profile: BrowserProfile): { id: string; auth: { token: string
 }
 const tabsOf = (result: { tabs?: { id: string; url: string }[] }) => (result.tabs ?? []).map((tab) => tab.url);
 
+test('the lane limit setting is handed to the desktop when a lane opens', async () => {
+  const profile = createBrowserProfile({ name: 'Lanes limit', owner_user_id: alice.id });
+  const a = missionOn(profile);
+  const before = calls.length;
+  assert.equal((await post('mission/command', { action: 'status' }, a.auth)).status, 200);
+  const opened = calls.slice(before).find((c) => c.command.action === 'laneOpen');
+  assert.equal(opened?.command.maxLanes, 4, 'the default of TIMON_BROWSER_MAX_LANES');
+});
+
 test('a mission lane is derived from the token, opened at the first command, and never taken from the body', async () => {
   const profile = createBrowserProfile({ name: 'Lanes first', owner_user_id: alice.id });
   const a = missionOn(profile);
