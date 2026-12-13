@@ -112,7 +112,8 @@
         "agent": "Un agent",
         "tabCount": "{count, plural, one {# onglet} other {# onglets}}",
         "watching": "Onglets de {agent}",
-        "sharedSite": "Deux groupes d'onglets sont sur {site} : ils partagent ses connexions et ses données, et peuvent défaire le travail l'un de l'autre.",
+        "sharedSite": "{site} est ouvert dans deux groupes d'onglets",
+        "sharedSiteHint": "Deux groupes d'onglets sur un même site partagent ses connexions et ses données, et peuvent défaire le travail l'un de l'autre.",
         "sharedSiteNow": "Un autre groupe d'onglets est sur ce site : ils partagent ses connexions et ses données.",
         "ended": "Les onglets de l'agent se sont fermés : retour aux vôtres."
       }

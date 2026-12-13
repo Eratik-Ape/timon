@@ -101,7 +101,9 @@ test('the owner picks a mission\'s tabs from a picto in the address field, follo
     await until(() => !!button('Whose tabs to show'), 'the lane picto once the profile lists two sets of tabs');
     const picto = button('Whose tabs to show')!;
     assert.ok(picto.parentElement?.querySelector('input[aria-label="Web address"]'), 'the picto sits in the address field, not beside it');
-    assert.match(text(), /Two sets of tabs are on shop\.example/);
+    const notice = document.querySelector('[data-browser-chrome="lanes"]');
+    assert.equal(notice?.textContent, 'shop.example is open in two sets of tabs', 'one short line');
+    assert.match(notice?.getAttribute('title') ?? '', /share its sign-ins and saved data/, 'the explanation is the tooltip');
 
     await React.act(async () => picto.click());
     await until(() => !!document.querySelector('[role="dialog"][aria-label="Tabs on this profile"]'), 'the list of the profile\'s tabs');
