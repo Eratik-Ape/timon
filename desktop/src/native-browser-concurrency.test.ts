@@ -192,6 +192,22 @@ test('a pending command cannot stall another lane or act on a reopened lane', { 
   } finally { renderer.emit('release'); await close(); }
 });
 
+test('the daemon sets how many lanes a profile holds, within bounds, and a bad value never lifts the default', { timeout: 5000 }, async () => {
+  const { command, close } = await fixture();
+  try {
+    await command('start');
+    // The panel's lane counts: a limit of 2 leaves room for one mission.
+    await command('laneOpen', 'one', { maxLanes: 2 });
+    await assert.rejects(command('laneOpen', 'two', { maxLanes: 2 }), /at most 2 lanes/);
+    await command('laneClose', 'one');
+    for (const lane of ['one', 'two', 'three', 'four', 'five']) await command('laneOpen', lane, { maxLanes: 6 });
+    await assert.rejects(command('laneOpen', 'six', { maxLanes: 6 }), /at most 6 lanes/);
+    // Below the floor is raised to it, and a value that is not a number gives the default: never "unlimited".
+    await assert.rejects(command('laneOpen', 'seven', { maxLanes: 0 }), /at most 2 lanes/);
+    await assert.rejects(command('laneOpen', 'eight', { maxLanes: '99' }), /at most 4 lanes/);
+  } finally { await close(); }
+});
+
 test('the main lane counts toward the limit of four lanes and the 24-tab profile cap', { timeout: 5000 }, async () => {
   const { command, close } = await fixture();
   try {

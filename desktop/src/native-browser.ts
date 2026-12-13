@@ -176,7 +176,15 @@ function conversationOf(value: unknown): BubbleConversation | null {
 }
 
 const MAX_TABS = 24;
-const MAX_LANES_PER_PROFILE = 4;
+/** Lanes of one profile, the panel's included, when the daemon names no limit (older daemon). */
+const DEFAULT_MAX_LANES = 4;
+const LANES_LIMIT_BOUNDS = { min: 2, max: 16 };
+
+/** The daemon's setting, bounded here again: the limit protects this machine, so a bad value never lifts it. */
+function laneLimitOf(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value)) return DEFAULT_MAX_LANES;
+  return Math.min(LANES_LIMIT_BOUNDS.max, Math.max(LANES_LIMIT_BOUNDS.min, value));
+}
 const MAX_MISSION_LANE_TABS = 8;
 const LANE_IDLE_MS = 15 * 60_000;
 const MAIN_LANE_COMMANDS = new Set([
@@ -1012,7 +1020,7 @@ export class NativeBrowserEngine {
     if (body.action === 'status') return this.status(profileId, laneId);
     if (body.action === 'laneOpen' || body.action === 'laneClose') {
       if (laneId === MAIN_BROWSER_LANE) throw new BrowserCommandError('Use start or stop for the main browser lane.');
-      if (body.action === 'laneOpen' && !lane) await this.openLane(this.requireProfile(profileId), laneId);
+      if (body.action === 'laneOpen' && !lane) await this.openLane(this.requireProfile(profileId), laneId, body.maxLanes);
       if (body.action === 'laneClose' && runningProfile) this.closeLane(runningProfile, laneId);
       return this.status(profileId, laneId);
     }
@@ -1413,10 +1421,11 @@ export class NativeBrowserEngine {
     };
   }
 
-  private async openLane(profile: ProfileSession, laneId: string): Promise<void> {
+  private async openLane(profile: ProfileSession, laneId: string, requestedLimit: unknown): Promise<void> {
     if (profile.starting) throw new BrowserCommandError('The browser profile is still starting.', 409);
-    if (profile.lanes.size + 1 >= MAX_LANES_PER_PROFILE) {
-      throw new BrowserCommandError(`A browser profile can have at most ${MAX_LANES_PER_PROFILE} lanes.`, 409);
+    const limit = laneLimitOf(requestedLimit);
+    if (profile.lanes.size + 1 >= limit) {
+      throw new BrowserCommandError(`A browser profile can have at most ${limit} lanes.`, 409);
     }
     if (!this.hasProfileTabCapacity(profile)) throw new BrowserCommandError('The browser tab limit was reached.', 409);
     const lane = this.createLane(laneId);
