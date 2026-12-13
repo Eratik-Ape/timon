@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  authorizedBearer, browserUrlOf, BrowserPresentationTickets, profileIdOf, trustedBrowserSender, viewportOf,
+  authorizedBearer, browserUrlOf, BrowserPresentationTickets, laneIdOf, profileIdOf, trustedBrowserSender, viewportOf,
   browserFileName, browserFileChunk, BROWSER_FILE_CHUNK_BYTES,
 } from './native-browser-protocol.js';
 
@@ -9,6 +9,14 @@ test('profile IDs cannot escape or alias another persistent profile directory', 
   for (const valid of ['project-a', '__timon_general__', 'agent_0192']) assert.equal(profileIdOf(valid), valid);
   for (const invalid of ['Project-a', '../personal', '..', '.', '/tmp/profile', 'project/a', 'a\\b', '', {}, 'a'.repeat(129)]) {
     assert.throws(() => profileIdOf(invalid), /Invalid browser profile/);
+  }
+});
+
+test('omitting the lane selects main; explicit lane IDs cannot alias a different queue', () => {
+  assert.equal(laneIdOf(undefined), 'main');
+  assert.equal(laneIdOf('m-0192'), 'm-0192');
+  for (const invalid of ['', null, 'Main', 'a:main', '../main', 'a'.repeat(129)]) {
+    assert.throws(() => laneIdOf(invalid), /Invalid browser lane ID/);
   }
 });
 
@@ -59,6 +67,18 @@ test('presentation tickets expire, stay profile scoped and can be revoked', () =
   tickets.revoke('project-a');
   assert.equal(tickets.permits('project-a', second), false);
   assert.equal(tickets.permits('project-b', third), true);
+});
+
+test('a presentation ticket names its lane, and a lane\'s tickets are revoked alone', () => {
+  const tickets = new BrowserPresentationTickets(() => 1000);
+  const main = tickets.issue('project-a');
+  const lane = tickets.issue('project-a', 'm-0123456789abcdef0123456789abcdef');
+  assert.equal(tickets.laneOf(main), 'main');
+  assert.equal(tickets.laneOf(lane), 'm-0123456789abcdef0123456789abcdef');
+  assert.throws(() => tickets.issue('project-a', '../main'), /lane/);
+  tickets.revoke('project-a', 'm-0123456789abcdef0123456789abcdef');
+  assert.equal(tickets.permits('project-a', lane), false);
+  assert.equal(tickets.permits('project-a', main), true, 'the main lane keeps its presentation');
 });
 
 test('presentation IPC accepts only the trusted window main frame and origin', () => {

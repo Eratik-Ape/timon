@@ -77,7 +77,7 @@ export function compactTools(tools, table) {
 export const TOOL_HELP = {
   name: 'tool_help',
   title: 'Read a tool\'s full help',
-  description: 'Full description and schema of a timon tool. Read it before a call whose fields are unclear.',
+  description: 'Full schema and examples for a tool.',
   inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
 };
 
@@ -124,8 +124,8 @@ export const TIMON_COMPACT = {
   trigger_remove: 'Delete a trigger.',
   memory_rule_add: 'Memorise a rule durably: one actionable sentence.',
   memory_rule_list: 'List memory rules.',
-  docs_search: 'Search the Timon documentation.',
-  docs_read: 'Read a Timon documentation page.',
+  docs_search: 'Search local Timon docs.',
+  docs_read: 'Read a Timon docs page.',
   mission_search: 'Search past missions.',
   trace_get: 'Read a trace.',
   workflow_list: 'List workflows.',
@@ -146,9 +146,9 @@ export const TIMON_COMPACT = {
   project_update: 'Edit a project.',
   project_demo_create: 'Create the demo project.',
   workspace_list: 'List workspaces.',
-  timon_http_call: 'HTTP call under a vault secret you never see.',
+  timon_http_call: 'Broker HTTP with a vault secret. For files see tool_help.',
   secret_create: 'Deposit a new secret.',
-  secret_request: 'Ask the user for a secret on a masked card. Never in the chat.',
+  secret_request: 'Request a secret through a masked card.',
   agent_update: 'Update an agent; only the fields passed change.',
   agent_set_look: 'Change an agent\'s mascot look.',
   agent_delete: 'Delete an agent.',

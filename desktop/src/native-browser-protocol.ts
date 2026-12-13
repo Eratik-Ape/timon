@@ -15,6 +15,9 @@ export const BROWSER_ANNOTATE_TOGGLE_CHANNEL = 'timon:annotate-toggle';
 export const BROWSER_ANNOTATE_EVENT_CHANNEL = 'timon:annotate-event';
 export const BROWSER_ANNOTATE_PICK_AT_CHANNEL = 'timon:annotate-pick-at';
 export const DEFAULT_VIEWPORT = { width: 1366, height: 768, mobile: false };
+export const MAIN_BROWSER_LANE = 'main';
+/** The code beside the English `warning` of a command that opened a site another lane has open: interfaces translate it. */
+export const SHARED_ORIGIN_WARNING = 'shared_origin';
 export const BROWSER_FILE_CHUNK_BYTES = 128 * 1024;
 export const BROWSER_MAX_FILE_BYTES = 100 * 1024 * 1024;
 
@@ -52,6 +55,14 @@ export function profileIdOf(value: unknown): string {
   // macOS/Windows profile directories may be case insensitive: two IDs must never alias.
   if (typeof value !== 'string' || !/^[a-z0-9_-]{1,128}$/.test(value)) {
     throw new BrowserCommandError('Invalid browser profile ID.');
+  }
+  return value;
+}
+
+export function laneIdOf(value: unknown): string {
+  if (value === undefined) return MAIN_BROWSER_LANE;
+  if (typeof value !== 'string' || !/^[a-z0-9_-]{1,128}$/.test(value)) {
+    throw new BrowserCommandError('Invalid browser lane ID.');
   }
   return value;
 }
@@ -99,18 +110,21 @@ export function trustedBrowserSender(
   } catch { return false; }
 }
 
-/** Tickets grant presentation only; the provider token never enters the renderer. */
+/**
+ * Tickets grant presentation only; the provider token never enters the renderer. A ticket names
+ * the lane it presents: the renderer cannot pick another one at attach time.
+ */
 export class BrowserPresentationTickets {
-  private readonly tickets = new Map<string, { profileId: string; expiresAt: number }>();
+  private readonly tickets = new Map<string, { profileId: string; laneId: string; expiresAt: number }>();
   constructor(private readonly now = Date.now) {}
 
-  issue(profileId: string): string {
+  issue(profileId: string, laneId: string = MAIN_BROWSER_LANE): string {
     for (const [token, ticket] of this.tickets) {
       if (ticket.expiresAt <= this.now()) this.tickets.delete(token);
     }
     if (this.tickets.size >= 256) this.tickets.delete(this.tickets.keys().next().value!);
     const token = randomBytes(24).toString('hex');
-    this.tickets.set(token, { profileId: profileIdOf(profileId), expiresAt: this.now() + 60_000 });
+    this.tickets.set(token, { profileId: profileIdOf(profileId), laneId: laneIdOf(laneId), expiresAt: this.now() + 60_000 });
     return token;
   }
 
@@ -119,11 +133,15 @@ export class BrowserPresentationTickets {
     return !!ticket && ticket.profileId === profileId && ticket.expiresAt > this.now();
   }
 
+  /** The lane a permitted ticket presents. */
+  laneOf(token: string): string { return this.tickets.get(token)?.laneId ?? MAIN_BROWSER_LANE; }
+
   expiresAt(token: string): number { return this.tickets.get(token)?.expiresAt ?? 0; }
 
-  revoke(profileId: string): void {
+  /** Every ticket of the profile, or only those of one lane. */
+  revoke(profileId: string, laneId?: string): void {
     for (const [token, ticket] of this.tickets) {
-      if (ticket.profileId === profileId) this.tickets.delete(token);
+      if (ticket.profileId === profileId && (laneId === undefined || ticket.laneId === laneId)) this.tickets.delete(token);
     }
   }
 }

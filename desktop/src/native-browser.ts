@@ -1,13 +1,13 @@
 /** Chromium owned by Electron, shared by the native panel and daemon-controlled remote views. */
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, rmSync, openSync, closeSync, readSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { BrowserWindow, session, WebContentsView, ipcMain, type IpcMainEvent, type Rectangle, type Session, type WebContents, type WebPreferences, type DownloadItem, type NativeImage } from 'electron';
 import {
   BrowserCommandError, BrowserPresentationTickets, browserUrlOf, DEFAULT_VIEWPORT,
-  objectOf, profileIdOf, viewportOf,
+  laneIdOf, MAIN_BROWSER_LANE, objectOf, profileIdOf, SHARED_ORIGIN_WARNING, viewportOf,
   browserFileName, browserFileChunk, BROWSER_FILE_CHUNK_BYTES, BROWSER_MAX_FILE_BYTES,
   BROWSER_PROMPT_CHANNEL, BROWSER_RECORD_EVENT_CHANNEL, BROWSER_RECORD_STATE_CHANNEL, BROWSER_RECORD_TOGGLE_CHANNEL,
   BROWSER_ANNOTATE_EVENT_CHANNEL, BROWSER_ANNOTATE_PICK_AT_CHANNEL, BROWSER_ANNOTATE_STATE_CHANNEL, BROWSER_ANNOTATE_TOGGLE_CHANNEL,
@@ -55,6 +55,7 @@ interface BrowserTab {
   crash: BrowserCommandError | null;
   /** When the renderer died lately, to cap the automatic reloads. */
   crashes: number[];
+  pendingUrl?: string;
 }
 interface BrowserDialog {
   id: string; tabId: string; type: string; message: string; defaultPrompt: string; url: string;
@@ -72,23 +73,32 @@ interface BrowserDownload {
   item?: DownloadItem;
 }
 interface BrowserUpload { id: string; chooserId: string; name: string; size: number; offset: number; path: string }
-interface BrowserProfile {
+interface Lane {
   id: string;
-  session: Session;
   host: BrowserWindow;
   tabs: Map<string, BrowserTab>;
   activeTabId: string;
   viewport: typeof DEFAULT_VIEWPORT;
-  directory: string;
   stopping: boolean;
   dialogs: Map<string, BrowserDialog>;
   fileChooser: BrowserFileChooser | null;
   permissions: Map<string, BrowserPermission>;
-  grantedPermissions: Set<string>;
-  downloads: Map<string, BrowserDownload>;
   uploads: Map<string, BrowserUpload>;
   contextMenu: Record<string, unknown> | null;
   audioMuted: boolean;
+  lastActivity: number;
+}
+interface ProfileSession {
+  id: string;
+  session: Session;
+  directory: string;
+  starting: boolean;
+  stopping: boolean;
+  main: Lane;
+  /** Named lanes are ephemeral. The main lane follows the lifetime of the profile. */
+  lanes: Map<string, Lane>;
+  grantedPermissions: Set<string>;
+  downloads: Map<string, BrowserDownload>;
   storageFlush: ReturnType<typeof setInterval> | null;
   cookieFlush: ReturnType<typeof setTimeout> | null;
   /** In memory only: collected by recordStop or returned by `stop`, dropped when the app quits. */
@@ -113,12 +123,14 @@ interface BrowserProfile {
   /** The capture ids the PWA draws pins for (its queue, its open bubble), set by `annotatePins`. */
   pwaFollowed: string[];
 }
+interface LaneQueue { tail: Promise<unknown> }
 interface PwaPin { tabId: string; anchor: string; rect: AnnotationRect | null }
 /** The preload remembers as many elements; past it, the oldest the PWA no longer follows is forgotten. */
 const PWA_PINS_MAX = 64;
 const ANNOTATION_ID = /^ba-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 interface Presentation {
-  profileId: string; window: BrowserWindow; bounds: Rectangle;
+  /** A window presents one lane of a profile: the user's own (`main`) or one a mission drives. */
+  profileId: string; laneId: string; window: BrowserWindow; bounds: Rectangle;
   /** What the app said of the panel it presents: the conversation it is open for, its language and scheme. */
   conversation: BubbleConversation | null; locale: string | null; scheme: BubbleScheme | null;
   timer?: ReturnType<typeof setTimeout>;
@@ -164,6 +176,21 @@ function conversationOf(value: unknown): BubbleConversation | null {
 }
 
 const MAX_TABS = 24;
+/** Lanes of one profile, the panel's included, when the daemon names no limit (older daemon). */
+const DEFAULT_MAX_LANES = 4;
+const LANES_LIMIT_BOUNDS = { min: 2, max: 16 };
+
+/** The daemon's setting, bounded here again: the limit protects this machine, so a bad value never lifts it. */
+function laneLimitOf(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value)) return DEFAULT_MAX_LANES;
+  return Math.min(LANES_LIMIT_BOUNDS.max, Math.max(LANES_LIMIT_BOUNDS.min, value));
+}
+const MAX_MISSION_LANE_TABS = 8;
+const LANE_IDLE_MS = 15 * 60_000;
+const MAIN_LANE_COMMANDS = new Set([
+  'start', 'stop', 'chromeSigninStart', 'chromeSigninStatus',
+  'chromeSigninFinish', 'chromeSigninCancel', ...RECORDING_CONTROL_COMMANDS, 'recordStatus', ...ANNOTATION_CONTROL_COMMANDS,
+]);
 /** A crashed tab is reloaded at most this many times a minute; past it, only a navigation brings it back. */
 const CRASH_RELOADS = 3;
 const CRASH_WINDOW_MS = 60_000;
@@ -254,8 +281,8 @@ const ANNOTATION_OBJECT_GROUP = 'timon-annotate';
 const ANNOTATION_HIGHLIGHT = { color: { r: 59, g: 130, b: 246, a: 0.12 }, outlineColor: { r: 59, g: 130, b: 246, a: 0.9 } };
 
 export class NativeBrowserEngine {
-  private readonly profiles = new Map<string, BrowserProfile>();
-  private readonly queues = new Map<string, Promise<unknown>>();
+  private readonly profiles = new Map<string, ProfileSession>();
+  private readonly queues = new Map<string, LaneQueue>();
   private readonly tickets = new BrowserPresentationTickets();
   private readonly configuredSessions = new WeakSet<Session>();
   private readonly presentations = new Map<string, Presentation>();
@@ -279,25 +306,25 @@ export class NativeBrowserEngine {
 
   /** Dispatches only the one capability exposed by browser-page preloads. */
   handlePrompt(event: IpcMainEvent, message: unknown, defaultPrompt: unknown): boolean {
-    for (const profile of this.profiles.values()) {
-      const tab = [...profile.tabs.values()].find((candidate) => candidate.view.webContents === event.sender);
-      if (!tab) continue;
-      if (this.closing || profile.stopping || event.senderFrame !== event.sender.mainFrame
-        || typeof message !== 'string' || message.length > 32_768 || typeof defaultPrompt !== 'string' || defaultPrompt.length > 32_768) {
-        event.returnValue = null; return true;
-      }
-      this.exposeDialog(profile, tab, { type: 'prompt', message, defaultPrompt,
-        url: event.senderFrame?.url ?? event.sender.getURL() }, (accepted, value) => {
-        try { event.returnValue = accepted ? value : null; } catch { /* The renderer may have exited while prompting. */ }
-      }, 'ipc');
-      return true;
+    const found = this.tabOf(event.sender);
+    if (!found) return false;
+    const { profile, lane, tab } = found;
+    if (this.closing || profile.stopping || lane.stopping || event.senderFrame !== event.sender.mainFrame
+      || typeof message !== 'string' || message.length > 32_768 || typeof defaultPrompt !== 'string' || defaultPrompt.length > 32_768) {
+      event.returnValue = null; return true;
     }
-    return false;
+    this.exposeDialog(profile, lane, tab, { type: 'prompt', message, defaultPrompt,
+      url: event.senderFrame?.url ?? event.sender.getURL() }, (accepted, value) => {
+      try { event.returnValue = accepted ? value : null; } catch { /* The renderer may have exited while prompting. */ }
+    }, 'ipc');
+    return true;
   }
 
-  private tabOf(sender: WebContents): { profile: BrowserProfile; tab: BrowserTab } | null {
+  private tabOf(sender: WebContents): { profile: ProfileSession; lane: Lane; tab: BrowserTab } | null {
     for (const profile of this.profiles.values()) {
-      for (const tab of profile.tabs.values()) if (tab.view.webContents === sender) return { profile, tab };
+      for (const lane of [profile.main, ...profile.lanes.values()]) {
+        for (const tab of lane.tabs.values()) if (tab.view.webContents === sender) return { profile, lane, tab };
+      }
     }
     return null;
   }
@@ -306,7 +333,7 @@ export class NativeBrowserEngine {
   handleRecordState(event: IpcMainEvent): boolean {
     const found = this.tabOf(event.sender);
     if (!found) return false;
-    event.returnValue = !this.closing && !found.profile.stopping && event.senderFrame === event.sender.mainFrame
+    event.returnValue = !this.closing && !found.profile.stopping && found.lane === found.profile.main && event.senderFrame === event.sender.mainFrame
       && found.profile.recording?.active === true;
     return true;
   }
@@ -315,14 +342,14 @@ export class NativeBrowserEngine {
   handleRecordEvent(event: IpcMainEvent, payload: unknown): boolean {
     const found = this.tabOf(event.sender);
     if (!found) return false;
-    const { profile, tab } = found;
-    if (this.closing || profile.stopping || event.senderFrame !== event.sender.mainFrame
+    const { profile, lane, tab } = found;
+    if (this.closing || profile.stopping || lane !== profile.main || event.senderFrame !== event.sender.mainFrame
       || !profile.recording?.active || !acceptsPageEventSize(payload)) return true;
     this.recordStep(profile, normalizePageEvent(payload, { t: Date.now(), tabId: tab.id }), true);
     return true;
   }
 
-  private recordStep(profile: BrowserProfile, step: RecordingStep | null, page = false): void {
+  private recordStep(profile: ProfileSession, step: RecordingStep | null, page = false): void {
     const session = profile.recording;
     if (!session?.active || !step) return;
     session.add(step, { page });
@@ -330,7 +357,7 @@ export class NativeBrowserEngine {
   }
 
   /** Fires at the earliest possible idle time, then re-reads the last activity and re-arms. */
-  private armRecordingTimer(profile: BrowserProfile): void {
+  private armRecordingTimer(profile: ProfileSession): void {
     const session = profile.recording;
     if (profile.recordingTimer) clearTimeout(profile.recordingTimer);
     profile.recordingTimer = null;
@@ -346,23 +373,23 @@ export class NativeBrowserEngine {
   }
 
   /** The preloads stop sending; a finished session stays until recordStop collects it. */
-  private recordingEnded(profile: BrowserProfile): void {
+  private recordingEnded(profile: ProfileSession): void {
     if (profile.recordingTimer) clearTimeout(profile.recordingTimer);
     profile.recordingTimer = null;
-    for (const tab of profile.tabs.values()) {
+    for (const tab of profile.main.tabs.values()) {
       if (!tab.view.webContents.isDestroyed()) tab.view.webContents.send(BROWSER_RECORD_TOGGLE_CHANNEL, false);
     }
   }
 
-  private recordStart(profile: BrowserProfile): Record<string, unknown> {
+  private recordStart(profile: ProfileSession): Record<string, unknown> {
     if (profile.recording?.active) throw new BrowserCommandError('This browser is already recording.', 409);
     if (profile.recording) throw new BrowserCommandError('Collect the finished recording before starting another one.', 409);
     if (profile.annotation?.active) throw new BrowserCommandError('Finish annotating before recording.', 409);
-    const tab = this.active(profile);
+    const tab = this.active(profile.main);
     const url = tab.view.webContents.getURL();
     profile.recording = new RecordingSession(maskUrl(url));
     this.recordStep(profile, navigationStep(url, { t: Date.now(), tabId: tab.id }));
-    for (const current of profile.tabs.values()) {
+    for (const current of profile.main.tabs.values()) {
       if (!current.view.webContents.isDestroyed()) current.view.webContents.send(BROWSER_RECORD_TOGGLE_CHANNEL, true);
     }
     this.armRecordingTimer(profile);
@@ -379,7 +406,7 @@ export class NativeBrowserEngine {
     return session.result();
   }
 
-  private recordingStatus(profile: BrowserProfile | undefined): Record<string, unknown> {
+  private recordingStatus(profile: ProfileSession | undefined): Record<string, unknown> {
     const session = profile?.recording;
     return { active: session?.active === true, steps: session?.count ?? 0,
       ...(session && !session.active ? { stoppedReason: session.stoppedReason } : {}) };
@@ -416,7 +443,7 @@ export class NativeBrowserEngine {
     const found = this.tabOf(event.sender);
     if (!found) return false;
     const session = found.profile.annotation;
-    event.returnValue = !this.closing && !found.profile.stopping && event.senderFrame === event.sender.mainFrame
+    event.returnValue = !this.closing && !found.profile.stopping && found.lane === found.profile.main && event.senderFrame === event.sender.mainFrame
       && session?.active === true && session.tabId === found.tab.id;
     return true;
   }
@@ -425,9 +452,9 @@ export class NativeBrowserEngine {
   handleAnnotateEvent(event: IpcMainEvent, payload: unknown): boolean {
     const found = this.tabOf(event.sender);
     if (!found) return false;
-    const { profile, tab } = found;
+    const { profile, lane, tab } = found;
     const session = profile.annotation;
-    if (this.closing || profile.stopping || event.senderFrame !== event.sender.mainFrame || !session?.active
+    if (this.closing || profile.stopping || lane !== profile.main || event.senderFrame !== event.sender.mainFrame || !session?.active
       || session.tabId !== tab.id || !acceptsAnnotationEventSize(payload)) return true;
     const message = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
     // The anchors' rectangles as the page scrolls: positions for Timon's own views, nothing stored.
@@ -490,9 +517,10 @@ export class NativeBrowserEngine {
    * The bubble of a profile whose page is presented here, or null (a hidden view, the PWA's video:
    * the pick waits for the app as before). One per profile, kept between annotate sessions.
    */
-  private bubbleFor(profile: BrowserProfile, tab: BrowserTab): AnnotationBubbleController | null {
+  private bubbleFor(profile: ProfileSession, tab: BrowserTab): AnnotationBubbleController | null {
     const presentation = this.presentations.get(profile.id) ?? null;
-    if (presentation?.profileId !== profile.id || presentation.window.isDestroyed() || profile.activeTabId !== tab.id) return null;
+    if (presentation?.profileId !== profile.id || presentation.laneId !== MAIN_BROWSER_LANE
+      || presentation.window.isDestroyed() || profile.main.activeTabId !== tab.id) return null;
     if (!profile.overlay) {
       profile.overlay = new AnnotationOverlay({
         preload: fileURLToPath(new URL('./native-browser-bubble-preload.cjs', import.meta.url)),
@@ -508,8 +536,8 @@ export class NativeBrowserEngine {
   }
 
   /** What the tab's preload must follow: the bubble's anchors, then the PWA's, as many as it reports. */
-  private trackAnchors(profile: BrowserProfile, tabId: string): void {
-    const tab = profile.tabs.get(tabId);
+  private trackAnchors(profile: ProfileSession, tabId: string): void {
+    const tab = profile.main.tabs.get(tabId);
     if (!tab || tab.view.webContents.isDestroyed()) return;
     const pwa = profile.pwaFollowed.flatMap((id) => {
       const pin = profile.pwaPins.get(id);
@@ -523,10 +551,11 @@ export class NativeBrowserEngine {
     return presentation?.locale ?? this.options.locale?.() ?? null;
   }
 
-  private bubbleHost(profile: BrowserProfile): BubbleHost {
+  private bubbleHost(profile: ProfileSession): BubbleHost {
     const presented = () => {
       const presentation = this.presentations.get(profile.id) ?? null;
-      return presentation?.profileId === profile.id && !presentation.window.isDestroyed() ? presentation : null;
+      return presentation?.profileId === profile.id && presentation.laneId === MAIN_BROWSER_LANE
+        && !presentation.window.isDestroyed() ? presentation : null;
     };
     return {
       profileId: profile.id,
@@ -545,7 +574,7 @@ export class NativeBrowserEngine {
         this.trackAnchors(profile, tabId);
       },
       focusPage: () => {
-        const tab = profile.annotation?.active ? profile.tabs.get(profile.annotation.tabId) : undefined;
+        const tab = profile.annotation?.active ? profile.main.tabs.get(profile.annotation.tabId) : undefined;
         if (tab && !tab.view.webContents.isDestroyed()) tab.view.webContents.focus();
       },
       touch: () => profile.annotation?.touch(),
@@ -574,7 +603,7 @@ export class NativeBrowserEngine {
     return false;
   }
 
-  private annotationStatus(profile: BrowserProfile | undefined): Record<string, unknown> {
+  private annotationStatus(profile: ProfileSession | undefined): Record<string, unknown> {
     const session = profile?.annotation;
     // Picks queued from the bubble are the bubble's: the app does not collect them into its drawer.
     return { active: session?.active === true, ...(session?.active ? { tabId: session.tabId } : {}),
@@ -585,10 +614,10 @@ export class NativeBrowserEngine {
       ...(session && !session.active ? { stoppedReason: session.stoppedReason } : {}) };
   }
 
-  private async annotateStart(profile: BrowserProfile): Promise<Record<string, unknown>> {
+  private async annotateStart(profile: ProfileSession): Promise<Record<string, unknown>> {
     if (profile.recording?.active) throw new BrowserCommandError('Stop the recording before annotating.', 409);
     if (profile.annotation?.active) throw new BrowserCommandError('This browser is already annotating.', 409);
-    const tab = this.active(profile);
+    const tab = this.active(profile.main);
     const session = new AnnotationSession(tab.id);
     profile.annotation = session;
     // Overlay needs DOM first, and DOM tracks the tree while enabled: both are off again on exit.
@@ -623,7 +652,7 @@ export class NativeBrowserEngine {
     return picks;
   }
 
-  private stopAnnotation(profile: BrowserProfile, reason: AnnotationStopReason): void {
+  private stopAnnotation(profile: ProfileSession, reason: AnnotationStopReason): void {
     const session = profile.annotation;
     if (!session?.active) return;
     // What the bubble holds joins the queue before the views go.
@@ -636,7 +665,7 @@ export class NativeBrowserEngine {
     profile.annotationTimer = null;
     for (const resolve of profile.annotationWaiters.values()) resolve({ type: 'miss' });
     profile.annotationWaiters.clear();
-    const tab = profile.tabs.get(session.tabId);
+    const tab = profile.main.tabs.get(session.tabId);
     if (!tab || tab.view.webContents.isDestroyed()) return;
     tab.view.webContents.send(BROWSER_ANNOTATE_TOGGLE_CHANNEL, false);
     void (async () => {
@@ -645,7 +674,7 @@ export class NativeBrowserEngine {
   }
 
   /** Fires at the earliest possible idle time, then re-reads the last activity and re-arms. */
-  private armAnnotationTimer(profile: BrowserProfile): void {
+  private armAnnotationTimer(profile: ProfileSession): void {
     const session = profile.annotation;
     if (profile.annotationTimer) clearTimeout(profile.annotationTimer);
     profile.annotationTimer = null;
@@ -656,8 +685,8 @@ export class NativeBrowserEngine {
     profile.annotationTimer.unref?.();
   }
 
-  private highlight(profile: BrowserProfile, tab: BrowserTab, rect: AnnotationRect): void {
-    const region = thumbnailRect(rect, profile.viewport, 0);
+  private highlight(profile: ProfileSession, tab: BrowserTab, rect: AnnotationRect): void {
+    const region = thumbnailRect(rect, profile.main.viewport, 0);
     void (region ? this.cdp(tab, 'Overlay.highlightRect', { ...region, ...ANNOTATION_HIGHLIGHT })
       : this.cdp(tab, 'Overlay.hideHighlight')).catch(() => {});
   }
@@ -666,14 +695,14 @@ export class NativeBrowserEngine {
    * The PWA points at a video of the page, so its point is relayed to the annotated tab's preload,
    * which picks with `elementFromPoint`. `preview` only asks what lies there, for the UI's highlight.
    */
-  private async annotatePick(profile: BrowserProfile, body: Record<string, unknown>): Promise<unknown> {
+  private async annotatePick(profile: ProfileSession, body: Record<string, unknown>): Promise<unknown> {
     const session = profile.annotation;
     if (!session?.active) throw new BrowserCommandError('Start annotating before picking an element.', 409);
-    const tab = profile.tabs.get(session.tabId);
-    if (!tab || profile.activeTabId !== tab.id) throw new BrowserCommandError('The annotated tab is no longer active.', 409);
+    const tab = profile.main.tabs.get(session.tabId);
+    if (!tab || profile.main.activeTabId !== tab.id) throw new BrowserCommandError('The annotated tab is no longer active.', 409);
     const { x, y } = body;
-    if (typeof x !== 'number' || !Number.isFinite(x) || x < 0 || x >= profile.viewport.width
-      || typeof y !== 'number' || !Number.isFinite(y) || y < 0 || y >= profile.viewport.height) {
+    if (typeof x !== 'number' || !Number.isFinite(x) || x < 0 || x >= profile.main.viewport.width
+      || typeof y !== 'number' || !Number.isFinite(y) || y < 0 || y >= profile.main.viewport.height) {
       throw new BrowserCommandError('Pointer coordinates are outside the browser viewport.');
     }
     if (body.preview !== undefined && typeof body.preview !== 'boolean') throw new BrowserCommandError('Invalid preview flag.');
@@ -719,7 +748,7 @@ export class NativeBrowserEngine {
     return { annotation };
   }
 
-  private rememberPwaPin(profile: BrowserProfile, captureId: string, pin: PwaPin): void {
+  private rememberPwaPin(profile: ProfileSession, captureId: string, pin: PwaPin): void {
     profile.pwaPins.set(captureId, pin);
     for (const id of profile.pwaPins.keys()) {
       if (profile.pwaPins.size <= PWA_PINS_MAX) break;
@@ -733,7 +762,7 @@ export class NativeBrowserEngine {
    * reported for each (`null`: gone from the page, picked elsewhere, or not by the PWA). Rectangles
    * only, the page's words never; an empty list stops following.
    */
-  private annotatePins(profile: BrowserProfile, body: Record<string, unknown>): Record<string, unknown> {
+  private annotatePins(profile: ProfileSession, body: Record<string, unknown>): Record<string, unknown> {
     const ids = body.ids;
     if (!Array.isArray(ids) || ids.length > BUBBLE_MAX_QUEUE + 1 || !ids.every((id) => typeof id === 'string' && ANNOTATION_ID.test(id))) {
       throw new BrowserCommandError('Expected the ids of the annotations to follow.');
@@ -756,11 +785,11 @@ export class NativeBrowserEngine {
    * The lookup is the protocol's (`DOM.querySelector`): no script of the page runs, and what comes
    * back is a rectangle, never the page's words. In annotate mode only, where DOM and Overlay are on.
    */
-  private async annotateHighlight(profile: BrowserProfile, body: Record<string, unknown>): Promise<unknown> {
+  private async annotateHighlight(profile: ProfileSession, body: Record<string, unknown>): Promise<unknown> {
     const session = profile.annotation;
     if (!session?.active) throw new BrowserCommandError('Start annotating before highlighting an element.', 409);
-    const tab = profile.tabs.get(session.tabId);
-    if (!tab || profile.activeTabId !== tab.id) throw new BrowserCommandError('The annotated tab is no longer active.', 409);
+    const tab = profile.main.tabs.get(session.tabId);
+    if (!tab || profile.main.activeTabId !== tab.id) throw new BrowserCommandError('The annotated tab is no longer active.', 409);
     const selector = annotationSelectorOf(body.selector);
     if (!selector) throw new BrowserCommandError('Invalid annotation selector.');
     session.touch();
@@ -778,11 +807,11 @@ export class NativeBrowserEngine {
     const rect = boxModelRect(await this.cdp(tab, 'DOM.getBoxModel', { nodeId }).catch(() => null));
     if (!rect) return { highlight: { found: true, visible: false } };
     this.highlight(profile, tab, rect);
-    return { highlight: { found: true, visible: !!thumbnailRect(rect, profile.viewport, 0), rect } };
+    return { highlight: { found: true, visible: !!thumbnailRect(rect, profile.main.viewport, 0), rect } };
   }
 
   /** Annotations sent or deleted from the app lose their pin and leave the bubble's queue. */
-  private annotateUnpin(profile: BrowserProfile, body: Record<string, unknown>): Record<string, unknown> {
+  private annotateUnpin(profile: ProfileSession, body: Record<string, unknown>): Record<string, unknown> {
     const ids = body.ids;
     if (!Array.isArray(ids) || ids.length > 100 || !ids.every((id) => typeof id === 'string' && /^ba-[0-9a-f-]{36}$/.test(id))) {
       throw new BrowserCommandError('Expected the ids of the annotations to unpin.');
@@ -792,7 +821,7 @@ export class NativeBrowserEngine {
   }
 
   /** What only the host can add to a pick: the page's identity, the component source, a thumbnail. */
-  private async captureAnnotation(profile: BrowserProfile, tab: BrowserTab, pick: AnnotationPick): Promise<AnnotationCapture> {
+  private async captureAnnotation(profile: ProfileSession, tab: BrowserTab, pick: AnnotationPick): Promise<AnnotationCapture> {
     const contents = tab.view.webContents;
     const source = await this.annotationSource(tab, pick);
     const thumbnail = await this.annotationThumbnail(profile, tab, pick);
@@ -844,8 +873,8 @@ export class NativeBrowserEngine {
    * host window the latter leaves one capture in two unanswered (spike #468, TODO #473), and
    * `captureBeyondViewport` resizes and scrolls the page. A target out of view gets no thumbnail.
    */
-  private async annotationThumbnail(profile: BrowserProfile, tab: BrowserTab, pick: AnnotationPick): Promise<AnnotationThumbnail | undefined> {
-    const region = thumbnailRect(pick.rect, profile.viewport);
+  private async annotationThumbnail(profile: ProfileSession, tab: BrowserTab, pick: AnnotationPick): Promise<AnnotationThumbnail | undefined> {
+    const region = thumbnailRect(pick.rect, profile.main.viewport);
     if (!region || tab.view.webContents.isDestroyed()) return undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -873,75 +902,128 @@ export class NativeBrowserEngine {
   get hasSessions(): boolean { return this.profiles.size > 0; }
 
   mediaSource(profileId: string): { webContents: WebContents; width: number; height: number } {
-    const profile = this.requireProfile(profileIdOf(profileId));
-    this.assertDialogAllows(profile.id, 'mediaSource');
-    return { webContents: this.active(profile).view.webContents, width: profile.viewport.width, height: profile.viewport.height };
+    const lane = this.requireProfile(profileIdOf(profileId)).main;
+    this.assertDialogAllows(lane, 'mediaSource');
+    return { webContents: this.active(lane).view.webContents, width: lane.viewport.width, height: lane.viewport.height };
   }
 
-  private assertDialogAllows(profileId: string, action: unknown): void {
-    if (this.profiles.get(profileId)?.dialogs.size && DIALOG_BLOCKED_COMMANDS.has(String(action))) {
+  private assertDialogAllows(lane: Lane | undefined, action: unknown): void {
+    if (lane?.dialogs.size && DIALOG_BLOCKED_COMMANDS.has(String(action))) {
       throw new BrowserCommandError('Respond to the pending browser dialog before continuing.', 409);
     }
   }
 
-  /** Serialize a profile's commands without preventing independent profiles from progressing. */
+  private laneOf(profile: ProfileSession | undefined, laneId: string): Lane | undefined {
+    if (!profile || profile.stopping) return undefined;
+    return laneId === MAIN_BROWSER_LANE ? profile.main : profile.lanes.get(laneId);
+  }
+
+  /** A command stalled in one view cannot hold up another lane, even on the same session. */
   command(body: Record<string, unknown>): Promise<unknown> {
     if (this.closing) return Promise.reject(new BrowserCommandError('Browser provider is shutting down.', 503));
     const profileId = profileIdOf(body.profileId);
+    const laneId = laneIdOf(body.laneId);
+    const action = String(body.action);
+    const lane = this.laneOf(this.profiles.get(profileId), laneId);
     // A sync prompt suspends its renderer. Reject new renderer work before it can
     // queue behind that prompt, without interrupting the gesture that opened it.
-    try { this.assertDialogAllows(profileId, body.action); this.assertRecordingAllows(profileId, body); }
+    try { this.assertCommandAllows(profileId, laneId, lane, body); }
     catch (error) { return Promise.reject(error); }
+    if (lane) lane.lastActivity = Date.now();
+    const run = async () => {
+      const current = this.laneOf(this.profiles.get(profileId), laneId);
+      try { return await this.execute(profileId, laneId, body); }
+      finally { if (current && !current.stopping) current.lastActivity = Date.now(); }
+    };
     // Responding to a modal must never wait behind the gesture/evaluation it suspended.
-    if (IMMEDIATE_COMMANDS.has(String(body.action))) return this.execute(profileId, body);
-    const previous = this.queues.get(profileId) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(() => this.execute(profileId, body));
-    this.queues.set(profileId, next);
+    if (IMMEDIATE_COMMANDS.has(action) || action === 'laneClose') return run();
+    const key = `${profileId}:${laneId}`;
+    const queue = this.queues.get(key) ?? { tail: Promise.resolve() };
+    const next = queue.tail.catch(() => {}).then(() => {
+      // A lane can close while work waits here. A new lane with the same ID cannot inherit it.
+      if (this.queues.get(key) !== queue) throw new BrowserCommandError('The browser lane was closed.', 404);
+      if (this.closing) throw new BrowserCommandError('Browser provider is shutting down.', 503);
+      return run();
+    });
+    queue.tail = next;
+    this.queues.set(key, queue);
     void next.finally(() => {
-      if (this.queues.get(profileId) === next) this.queues.delete(profileId);
+      if (this.queues.get(key) === queue && queue.tail === next) this.queues.delete(key);
     }).catch(() => {});
     return next;
   }
 
-  private status(profileId: string): Record<string, unknown> {
+  private assertCommandAllows(profileId: string, laneId: string, lane: Lane | undefined, body: Record<string, unknown>): void {
+    if (laneId === MAIN_BROWSER_LANE) this.assertRecordingAllows(profileId, body);
+    else if (MAIN_LANE_COMMANDS.has(String(body.action))) {
+      throw new BrowserCommandError('This browser command requires the main lane.', 403);
+    }
+    this.assertDialogAllows(lane, body.action);
+  }
+
+  private status(profileId: string, laneId = MAIN_BROWSER_LANE): Record<string, unknown> {
     const profile = this.profiles.get(profileId);
+    const lane = this.laneOf(profile, laneId);
+    const contents = lane?.tabs.get(lane.activeTabId)?.view.webContents;
+    const main = lane && lane === profile?.main ? profile : undefined;
     return {
-      running: !!profile, profileId,
-      tabs: profile ? [...profile.tabs.values()].map(({ id, view }) => ({
+      running: !!lane, profileId, ...(laneId === MAIN_BROWSER_LANE ? {} : { laneId }),
+      tabs: lane ? [...lane.tabs.values()].map(({ id, view }) => ({
         id, url: view.webContents.getURL() || 'about:blank', title: view.webContents.getTitle(),
       })) : [],
-      activeTabId: profile?.activeTabId || null,
-      ...(profile?.viewport ?? DEFAULT_VIEWPORT),
-      canGoBack: !!profile && this.active(profile).view.webContents.navigationHistory.canGoBack(),
-      canGoForward: !!profile && this.active(profile).view.webContents.navigationHistory.canGoForward(),
-      dialog: profile ? [...profile.dialogs.values()].map(({ respond: _respond, cancelTimer: _timer, source: _source, ...data }) => data)[0] ?? null : null,
-      fileChooser: profile?.fileChooser ? (({ backendNodeId: _node, ...data }) => data)(profile.fileChooser) : null,
-      permissions: profile ? [...profile.permissions.values()].map(({ respond: _respond, timer: _timer, ...data }) => data) : [],
-      downloads: profile ? [...profile.downloads.values()].map(({ item: _item, ...data }) => data) : [],
-      contextMenu: profile?.contextMenu ?? null,
-      audioMuted: profile?.audioMuted ?? true,
-      recording: this.recordingStatus(profile),
-      annotation: this.annotationStatus(profile),
+      activeTabId: lane?.activeTabId || null,
+      ...(lane?.viewport ?? DEFAULT_VIEWPORT),
+      canGoBack: contents?.navigationHistory.canGoBack() ?? false,
+      canGoForward: contents?.navigationHistory.canGoForward() ?? false,
+      dialog: lane ? [...lane.dialogs.values()].map(({ respond: _respond, cancelTimer: _timer, source: _source, ...data }) => data)[0] ?? null : null,
+      fileChooser: lane?.fileChooser ? (({ backendNodeId: _node, ...data }) => data)(lane.fileChooser) : null,
+      permissions: lane ? [...lane.permissions.values()].map(({ respond: _respond, timer: _timer, ...data }) => data) : [],
+      downloads: lane && profile ? [...profile.downloads.values()].map(({ item: _item, ...data }) => data) : [],
+      contextMenu: lane?.contextMenu ?? null,
+      audioMuted: lane?.audioMuted ?? true,
+      recording: this.recordingStatus(main),
+      annotation: this.annotationStatus(main),
+      // Every lane of the profile, for its owner's panel: the daemon drops the list for anyone else.
+      lanes: profile && !profile.stopping ? [profile.main, ...profile.lanes.values()].map((each) => ({
+        id: each.id, tabCount: each.tabs.size, origins: this.laneOrigins(each),
+      })) : [],
     };
   }
 
-  private requireProfile(profileId: string): BrowserProfile {
+  /** The sites a lane has open, as origins: enough to tell two lanes on one site, never a path. */
+  private laneOrigins(lane: Lane): string[] {
+    const origins = new Set<string>();
+    for (const tab of lane.tabs.values()) {
+      const url = URL.parse(tab.view.webContents.isDestroyed() ? '' : tab.view.webContents.getURL() || tab.pendingUrl || '');
+      if (url && (url.protocol === 'http:' || url.protocol === 'https:')) origins.add(url.origin);
+    }
+    return [...origins];
+  }
+
+  private requireProfile(profileId: string): ProfileSession {
     const profile = this.profiles.get(profileId);
-    if (!profile) throw new BrowserCommandError('The requested browser profile is not running.', 409);
+    if (!profile || profile.stopping) throw new BrowserCommandError('The requested browser profile is not running.', 409);
     return profile;
   }
 
-  private active(profile: BrowserProfile): BrowserTab {
-    const tab = profile.tabs.get(profile.activeTabId);
+  private active(lane: Lane): BrowserTab {
+    const tab = lane.tabs.get(lane.activeTabId);
     if (!tab) throw new BrowserCommandError('The browser has no active tab.', 409);
     return tab;
   }
 
-  private async execute(profileId: string, body: Record<string, unknown>): Promise<unknown> {
+  private async execute(profileId: string, laneId: string, body: Record<string, unknown>): Promise<unknown> {
     // A dialog can also open, or a recording start, while an otherwise valid command waits in the queue.
-    this.assertDialogAllows(profileId, body.action);
-    this.assertRecordingAllows(profileId, body);
-    if (body.action === 'status') return this.status(profileId);
+    const runningProfile = this.profiles.get(profileId);
+    const lane = this.laneOf(runningProfile, laneId);
+    this.assertCommandAllows(profileId, laneId, lane, body);
+    if (body.action === 'status') return this.status(profileId, laneId);
+    if (body.action === 'laneOpen' || body.action === 'laneClose') {
+      if (laneId === MAIN_BROWSER_LANE) throw new BrowserCommandError('Use start or stop for the main browser lane.');
+      if (body.action === 'laneOpen' && !lane) await this.openLane(this.requireProfile(profileId), laneId, body.maxLanes);
+      if (body.action === 'laneClose' && runningProfile) this.closeLane(runningProfile, laneId);
+      return this.status(profileId, laneId);
+    }
     if (body.action === 'recordStatus') return { recording: this.recordingStatus(this.profiles.get(profileId)) };
     if (body.action === 'recordStop') return { recording: this.recordStop(profileId) };
     if (body.action === 'recordStart') return this.recordStart(this.requireProfile(profileId));
@@ -963,14 +1045,15 @@ export class NativeBrowserEngine {
       return { ...this.status(profileId), ...(recording && body.commandActor === 'human' ? { recordingResult: recording } : {}) };
     }
     if (body.action === 'revokePresentation') {
-      this.tickets.revoke(profileId);
+      // The control of one lane changed hands: the other lanes keep their presentation.
+      this.tickets.revoke(profileId, laneId);
       const revoked = this.profiles.get(profileId);
-      if (revoked) {
-        revoked.audioMuted = true;
-        for (const tab of revoked.tabs.values()) if (!tab.view.webContents.isDestroyed()) tab.view.webContents.setAudioMuted(true);
+      if (revoked && lane) {
+        lane.audioMuted = true;
+        for (const tab of lane.tabs.values()) if (!tab.view.webContents.isDestroyed()) tab.view.webContents.setAudioMuted(true);
+        if (this.presentedOn(revoked, lane)) this.detachProfile(profileId);
       }
-      this.detachProfile(profileId);
-      return this.status(profileId);
+      return this.status(profileId, laneId);
     }
     if (body.action === 'chromeSigninStatus') return this.chromeSignin.status(profileId);
     if (body.action === 'chromeSigninFinish') return this.chromeSignin.finish(profileId);
@@ -985,31 +1068,33 @@ export class NativeBrowserEngine {
         this.requireProfile(profileId).session.cookies);
     }
     const profile = this.requireProfile(profileId);
-    const tab = this.active(profile);
+    if (!lane) throw new BrowserCommandError('The requested browser lane is not open.', 404);
+    const tab = this.active(lane);
     const contents = tab.view.webContents;
+    let warning: string | undefined;
     switch (body.action) {
       case 'audio': {
         if (typeof body.muted !== 'boolean') throw new BrowserCommandError('Expected a muted flag.');
-        profile.audioMuted = body.muted;
-        for (const current of profile.tabs.values()) current.view.webContents.setAudioMuted(body.muted);
+        lane.audioMuted = body.muted;
+        for (const current of lane.tabs.values()) current.view.webContents.setAudioMuted(body.muted);
         break;
       }
       case 'dialogRespond': {
-        const pending = typeof body.dialogId === 'string' ? profile.dialogs.get(body.dialogId) : undefined;
+        const pending = typeof body.dialogId === 'string' ? lane.dialogs.get(body.dialogId) : undefined;
         if (!pending) throw new BrowserCommandError('This browser dialog is no longer pending.', 404);
         if (typeof body.accept !== 'boolean' || (body.promptText !== undefined
           && (typeof body.promptText !== 'string' || body.promptText.length > 32_768))) {
           throw new BrowserCommandError('Invalid browser dialog response.');
         }
-        profile.dialogs.delete(pending.id);
+        lane.dialogs.delete(pending.id);
         pending.respond(body.accept, typeof body.promptText === 'string' ? body.promptText : '');
         break;
       }
       case 'permissionRespond': {
-        const pending = typeof body.permissionId === 'string' ? profile.permissions.get(body.permissionId) : undefined;
+        const pending = typeof body.permissionId === 'string' ? lane.permissions.get(body.permissionId) : undefined;
         if (!pending) throw new BrowserCommandError('This browser permission is no longer pending.', 404);
         if (typeof body.allow !== 'boolean') throw new BrowserCommandError('Invalid browser permission response.');
-        const requestingTab = profile.tabs.get(pending.tabId);
+        const requestingTab = lane.tabs.get(pending.tabId);
         // A permission prompt cannot outlive the origin which requested it.
         const currentOrigin = requestingTab ? new URL(requestingTab.view.webContents.getURL()).origin : '';
         const allowed = body.allow && currentOrigin === pending.origin;
@@ -1018,10 +1103,10 @@ export class NativeBrowserEngine {
             for (const mediaType of pending.mediaTypes) profile.grantedPermissions.add(`${pending.origin}|media:${mediaType}`);
           } else profile.grantedPermissions.add(`${pending.origin}|${pending.permission}`);
         }
-        this.completePermission(profile, pending, allowed);
+        this.completePermission(lane, pending, allowed);
         break;
       }
-      case 'contextMenuDismiss': profile.contextMenu = null; break;
+      case 'contextMenuDismiss': lane.contextMenu = null; break;
       case 'clipboardRead': {
         const result = await this.cdp(tab, 'Runtime.evaluate', {
           expression: `(() => {
@@ -1059,14 +1144,14 @@ export class NativeBrowserEngine {
         if (result.exceptionDetails || !value || value.error) throw new BrowserCommandError('This page cannot use the selected browser credential.', 422);
         // The script's own input/change events are synthetic, so the preload ignores them: say it here.
         if (body.action === 'fillCredential' && body.commandActor === 'human') {
-          this.recordStep(profile, credentialStep(body.origin, body.credentialId, { t: Date.now(), tabId: tab.id }));
+          this.recordLaneStep(profile, lane, credentialStep(body.origin, body.credentialId, { t: Date.now(), tabId: tab.id }));
         }
         return value;
       }
-      case 'fileUploadBegin': return this.beginUpload(profile, body);
-      case 'fileUploadChunk': return this.uploadChunk(profile, body);
-      case 'fileUploadCommit': await this.commitUploads(profile, body); break;
-      case 'fileUploadCancel': this.cancelUploads(profile, body.chooserId); break;
+      case 'fileUploadBegin': return this.beginUpload(profile, lane, body);
+      case 'fileUploadChunk': return this.uploadChunk(lane, body);
+      case 'fileUploadCommit': await this.commitUploads(lane, body); break;
+      case 'fileUploadCancel': this.cancelUploads(lane, body.chooserId); break;
       case 'downloadRead': return this.readDownload(profile, body);
       case 'downloadCancel': {
         const download = this.downloadOf(profile, body.downloadId);
@@ -1082,35 +1167,37 @@ export class NativeBrowserEngine {
         break;
       }
       case 'navigate': {
-        const result = await this.cdp(tab, 'Page.navigate', { url: browserUrlOf(body.url) });
-        if (result.errorText) throw new BrowserCommandError(`Navigation failed: ${result.errorText}`, 502);
+        const url = browserUrlOf(body.url);
+        warning = this.sharedOriginWarning(profile, lane, url);
+        const error = await this.navigateTab(tab, url);
+        if (error) throw new BrowserCommandError(`Navigation failed: ${error}`, 502);
         break;
       }
       case 'back': if (contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack(); break;
       case 'forward': if (contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward(); break;
       case 'reload': contents.reload(); break;
       case 'resize': {
-        profile.viewport = viewportOf(body);
+        lane.viewport = viewportOf(body);
         // A remote client changing the viewport must not leave a native panel at the old size.
-        const presentation = this.presentations.get(profileId);
+        const presentation = this.presentedOn(profile, lane);
         if (presentation
-          && (presentation.bounds.width !== profile.viewport.width || presentation.bounds.height !== profile.viewport.height)) {
+          && (presentation.bounds.width !== lane.viewport.width || presentation.bounds.height !== lane.viewport.height)) {
           this.detachProfile(profileId);
         }
-        profile.host.setContentSize(profile.viewport.width, profile.viewport.height);
-        for (const other of profile.tabs.values()) await this.applyViewport(profile, other);
-        this.presentActive(profile);
-        this.saveTabs(profile);
+        lane.host.setContentSize(lane.viewport.width, lane.viewport.height);
+        for (const other of lane.tabs.values()) await this.applyViewport(profile, lane, other);
+        this.presentActive(profile, lane);
+        this.saveTabs(profile, lane);
         await this.viewportSettled(tab);
         break;
       }
-      case 'input': await this.input(profile, tab, objectOf(body.event)); break;
+      case 'input': await this.input(lane, tab, objectOf(body.event)); break;
       case 'screenshot': {
         // Not Page.captureScreenshot: on a page that paints nothing new, one call in two never
         // answers (TODO #473). capturePage reads the last composited frame, painted or not.
         if (contents.isDestroyed()) throw new BrowserCommandError('The browser tab was closed.', 409);
         if (tab.crash) throw tab.crash;
-        const { width, height } = profile.viewport;
+        const { width, height } = lane.viewport;
         let timeout: ReturnType<typeof setTimeout> | undefined;
         let image = await Promise.race([
           this.untilCrash(tab, captureFrame(contents)),
@@ -1127,31 +1214,32 @@ export class NativeBrowserEngine {
       }
       case 'newTab': {
         const url = browserUrlOf(body.url ?? 'about:blank');
-        const created = this.createTab(profile);
-        await this.applyViewport(profile, created);
-        await this.cdp(created, 'Page.navigate', { url });
-        this.activate(profile, created.id);
+        const created = this.createTab(profile, lane);
+        await this.applyViewport(profile, lane, created);
+        warning = this.sharedOriginWarning(profile, lane, url);
+        await this.navigateTab(created, url);
+        this.activate(profile, lane, created.id);
         break;
       }
       case 'activateTab': {
-        this.activate(profile, this.tabId(profile, body.tabId));
+        this.activate(profile, lane, this.tabId(lane, body.tabId));
         break;
       }
       case 'closeTab': {
-        const id = this.tabId(profile, body.tabId);
-        const closing = profile.tabs.get(id)!;
-        if (profile.annotation?.active && profile.annotation.tabId === id) this.stopAnnotation(profile, 'tab-closed');
-        this.removeView(profile, closing);
-        profile.tabs.delete(id);
-        this.recordStep(profile, { t: Date.now(), type: 'closeTab', tabId: id });
+        const id = this.tabId(lane, body.tabId);
+        const closing = lane.tabs.get(id)!;
+        if (lane === profile.main && profile.annotation?.active && profile.annotation.tabId === id) this.stopAnnotation(profile, 'tab-closed');
+        this.removeView(profile, lane, closing);
+        lane.tabs.delete(id);
+        this.recordLaneStep(profile, lane, { t: Date.now(), type: 'closeTab', tabId: id });
         closing.view.webContents.close({ waitForBeforeUnload: false });
-        if (!profile.tabs.size) {
-          const replacement = this.createTab(profile);
-          await this.applyViewport(profile, replacement);
+        if (!lane.tabs.size) {
+          const replacement = this.createTab(profile, lane);
+          await this.applyViewport(profile, lane, replacement);
           await this.cdp(replacement, 'Page.navigate', { url: 'about:blank' });
         }
-        if (profile.activeTabId === id) this.activate(profile, profile.tabs.keys().next().value!);
-        this.saveTabs(profile);
+        if (lane.activeTabId === id) this.activate(profile, lane, lane.tabs.keys().next().value!);
+        this.saveTabs(profile, lane);
         break;
       }
       case 'evaluate': {
@@ -1165,7 +1253,7 @@ export class NativeBrowserEngine {
           ?? result.exceptionDetails.text ?? 'Browser evaluation failed.', 422);
         return { result: result.result?.value ?? null };
       }
-      case 'presentation': return { viewToken: this.tickets.issue(profileId) };
+      case 'presentation': return { viewToken: this.tickets.issue(profileId, laneId) };
       case 'consoleList': return (await this.devtools(tab)).listConsole(body);
       case 'consoleGet': {
         const message = (await this.devtools(tab)).getConsole(body.msgid);
@@ -1179,12 +1267,39 @@ export class NativeBrowserEngine {
       case 'performanceStop': return this.performanceStop(tab);
       default: throw new BrowserCommandError('Unknown browser command.');
     }
-    return this.status(profileId);
+    if (lane.stopping) throw new BrowserCommandError('The browser lane was closed.', 404);
+    return { ...this.status(profileId, laneId), ...(warning ? { warning, warningCode: SHARED_ORIGIN_WARNING } : {}) };
   }
 
-  private tabId(profile: BrowserProfile, value: unknown): string {
-    if (typeof value !== 'string' || !profile.tabs.has(value)) {
-      throw new BrowserCommandError('The tab does not belong to the requested browser profile.', 404);
+  private sharedOriginWarning(profile: ProfileSession, lane: Lane, url: string): string | undefined {
+    const origin = new URL(url).origin;
+    if (origin === 'null') return undefined;
+    for (const other of [profile.main, ...profile.lanes.values()]) {
+      if (other === lane) continue;
+      for (const tab of other.tabs.values()) {
+        if (URL.parse(tab.pendingUrl ?? '')?.origin === origin || URL.parse(tab.view.webContents.getURL())?.origin === origin) {
+          return 'Another browser lane has a tab on this origin. Lanes in the same profile share site data.';
+        }
+      }
+    }
+    return undefined;
+  }
+
+  private async navigateTab(tab: BrowserTab, url: string): Promise<string | undefined> {
+    tab.pendingUrl = url;
+    try {
+      const { errorText } = await this.cdp(tab, 'Page.navigate', { url }) as { errorText?: string };
+      if (errorText && tab.pendingUrl === url) tab.pendingUrl = undefined;
+      return errorText;
+    } catch (error) {
+      if (tab.pendingUrl === url) tab.pendingUrl = undefined;
+      throw error;
+    }
+  }
+
+  private tabId(lane: Lane, value: unknown): string {
+    if (typeof value !== 'string' || !lane.tabs.has(value)) {
+      throw new BrowserCommandError('The tab does not belong to this browser lane.', 404);
     }
     return value;
   }
@@ -1218,7 +1333,7 @@ export class NativeBrowserEngine {
       });
       browserSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
         const current = this.profiles.get(profileId);
-        if (!current || !contents || ![...current.tabs.values()].some((entry) => entry.view.webContents === contents)) return false;
+        if (!current || current.stopping || !contents || this.tabOf(contents)?.profile !== current) return false;
         try {
           const origin = new URL(requestingOrigin).origin;
           if (origin !== new URL(contents.getURL()).origin) return false;
@@ -1229,7 +1344,7 @@ export class NativeBrowserEngine {
       browserSession.setDisplayMediaRequestHandler((_request, callback) => callback({}));
       browserSession.on('will-download', (event, item, contents) => {
         const current = this.profiles.get(profileId);
-        if (!current || ![...current.tabs.values()].some((entry) => entry.view.webContents === contents)) {
+        if (!current || current.stopping || this.tabOf(contents)?.profile !== current) {
           event.preventDefault(); return;
         }
         try { this.registerDownload(current, item); }
@@ -1237,8 +1352,8 @@ export class NativeBrowserEngine {
       });
       browserSession.cookies.on('changed', (_event, cookie, _cause, removed) => {
         const current = this.profiles.get(profileId);
-        if (!current || current.stopping) return;
-        this.scheduleCookieFlush(current);
+        if (!current) return;
+        if (!current.stopping) this.scheduleCookieFlush(current);
         if (removed) return;
         const copy = persistentCopyOf(cookie);
         if (copy) browserSession.cookies.set(copy).catch((error: Error) => {
@@ -1248,27 +1363,23 @@ export class NativeBrowserEngine {
       this.presentAsChrome(browserSession);
       this.configuredSessions.add(browserSession);
     }
-    const host = new BrowserWindow({
-      show: this.options.headless === true, width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height,
-      useContentSize: true, skipTaskbar: true, backgroundColor: '#000000',
-      webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true, backgroundThrottling: false },
-    });
-    const profile: BrowserProfile = {
-      id: profileId, session: browserSession, host, tabs: new Map(), activeTabId: '',
-      viewport: { ...DEFAULT_VIEWPORT }, directory, stopping: false,
-      dialogs: new Map(), fileChooser: null, permissions: new Map(), grantedPermissions: new Set(),
-      downloads: new Map(), uploads: new Map(), contextMenu: null, audioMuted: true,
+    const main = this.createLane(MAIN_BROWSER_LANE);
+    const profile: ProfileSession = {
+      id: profileId, session: browserSession, directory, main, lanes: new Map(), starting: true, stopping: false,
+      grantedPermissions: new Set(), downloads: new Map(),
       storageFlush: null, cookieFlush: null, recording: null, recordingTimer: null,
       annotation: null, annotationTimer: null, annotationPicks: [], annotationCapturing: 0, annotationWork: Promise.resolve(),
       annotationWaiters: new Map(), bubble: null, overlay: null, bubbleAnchors: new Map(), pwaPins: new Map(), pwaFollowed: [],
     };
     this.profiles.set(profileId, profile);
-    profile.storageFlush = setInterval(() => this.flushProfile(profile), STORAGE_FLUSH_MS);
+    profile.storageFlush = setInterval(() => {
+      this.flushProfile(profile);
+      this.reapIdleLanes(profile, Date.now());
+    }, STORAGE_FLUSH_MS);
     browserSession.cookies.get({}).then((cookies) => {
       console.log(`[native-browser] Profile ${profileId} ${reused ? 'reopened' : 'created'}: `
         + describeCookieJar(cookies, process.env.TIMON_BROWSER_COOKIE_LOG === '1'));
     }).catch(() => { /* Diagnostics only. */ });
-    this.restoreDownloads(profile);
     let urls = ['about:blank'];
     let activeIndex = 0;
     try {
@@ -1279,24 +1390,92 @@ export class NativeBrowserEngine {
       if (typeof saved.activeIndex === 'number' && saved.activeIndex >= 0 && saved.activeIndex < urls.length) {
         activeIndex = Math.floor(saved.activeIndex);
       }
-      profile.viewport = viewportOf(objectOf(saved.viewport));
+      main.viewport = viewportOf(objectOf(saved.viewport));
     } catch { /* A new/corrupt tab list never prevents access to the persistent profile. */ }
     try {
-      host.setContentSize(profile.viewport.width, profile.viewport.height);
+      this.restoreDownloads(profile);
+      main.host.setContentSize(main.viewport.width, main.viewport.height);
       for (const url of urls) {
-        const tab = this.createTab(profile);
-        await this.applyViewport(profile, tab);
+        const tab = this.createTab(profile, main);
+        await this.applyViewport(profile, main, tab);
         await this.cdp(tab, 'Page.navigate', { url });
       }
-      this.activate(profile, [...profile.tabs.keys()][activeIndex]!);
+      this.activate(profile, main, [...main.tabs.keys()][activeIndex]!);
+      profile.starting = false;
     } catch (error) {
       await this.stopProfile(profileId);
       throw error;
     }
   }
 
-  private createTab(profile: BrowserProfile, popupPreferences?: WebPreferences, guest?: WebContents, openerTabId?: string): BrowserTab {
-    if (profile.tabs.size >= MAX_TABS) throw new BrowserCommandError(`A browser profile can have at most ${MAX_TABS} tabs.`);
+  private createLane(id: string): Lane {
+    const host = new BrowserWindow({
+      show: this.options.headless === true, width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height,
+      useContentSize: true, skipTaskbar: true, backgroundColor: '#000000',
+      webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true, backgroundThrottling: false },
+    });
+    return {
+      id, host, tabs: new Map(), activeTabId: '', viewport: { ...DEFAULT_VIEWPORT }, stopping: false,
+      dialogs: new Map(), fileChooser: null, permissions: new Map(), uploads: new Map(), contextMenu: null,
+      audioMuted: true, lastActivity: Date.now(),
+    };
+  }
+
+  private async openLane(profile: ProfileSession, laneId: string, requestedLimit: unknown): Promise<void> {
+    if (profile.starting) throw new BrowserCommandError('The browser profile is still starting.', 409);
+    const limit = laneLimitOf(requestedLimit);
+    if (profile.lanes.size + 1 >= limit) {
+      throw new BrowserCommandError(`A browser profile can have at most ${limit} lanes.`, 409);
+    }
+    if (!this.hasProfileTabCapacity(profile)) throw new BrowserCommandError('The browser tab limit was reached.', 409);
+    const lane = this.createLane(laneId);
+    profile.lanes.set(laneId, lane);
+    try {
+      const tab = this.createTab(profile, lane);
+      await this.applyViewport(profile, lane, tab);
+      await this.cdp(tab, 'Page.navigate', { url: 'about:blank' });
+      this.activate(profile, lane, tab.id);
+      lane.lastActivity = Date.now();
+    } catch (error) {
+      if (profile.lanes.get(laneId) === lane) this.closeLane(profile, laneId);
+      throw error;
+    }
+  }
+
+  private closeLane(profile: ProfileSession, laneId: string): void {
+    this.queues.delete(`${profile.id}:${laneId}`);
+    const lane = profile.lanes.get(laneId);
+    if (!lane) return;
+    // A panel watching the lane loses it with its tabs, and no ticket may present it again.
+    if (this.presentedOn(profile, lane)) this.detachProfile(profile.id);
+    this.tickets.revoke(profile.id, laneId);
+    profile.lanes.delete(laneId);
+    this.destroyLane(profile, lane);
+  }
+
+  private reapIdleLanes(profile: ProfileSession, now: number): void {
+    for (const lane of profile.lanes.values()) {
+      if (now - lane.lastActivity >= LANE_IDLE_MS) this.closeLane(profile, lane.id);
+    }
+  }
+
+  private hasProfileTabCapacity(profile: ProfileSession): boolean {
+    let count = profile.main.tabs.size;
+    for (const lane of profile.lanes.values()) count += lane.tabs.size;
+    return count < MAX_TABS;
+  }
+
+  private canCreateTab(profile: ProfileSession, lane: Lane): boolean {
+    return (lane === profile.main || lane.tabs.size < MAX_MISSION_LANE_TABS) && this.hasProfileTabCapacity(profile);
+  }
+
+  private recordLaneStep(profile: ProfileSession, lane: Lane, step: RecordingStep | null): void {
+    if (lane === profile.main) this.recordStep(profile, step);
+  }
+
+  private createTab(profile: ProfileSession, lane: Lane, popupPreferences?: WebPreferences, guest?: WebContents, openerTabId?: string): BrowserTab {
+    if (profile.stopping || lane.stopping) throw new BrowserCommandError('The browser lane was closed.', 404);
+    if (!this.canCreateTab(profile, lane)) throw new BrowserCommandError('The browser tab limit was reached.', 409);
     const view = new WebContentsView({ ...(guest ? { webContents: guest } : {}), webPreferences: {
       ...popupPreferences, session: profile.session, sandbox: true, contextIsolation: true,
       nodeIntegration: false, nodeIntegrationInSubFrames: false, webviewTag: false,
@@ -1306,15 +1485,15 @@ export class NativeBrowserEngine {
     } });
     const tab: BrowserTab = { id: randomUUID(), view, uiWaiters: new Set(), prepared: null, devtools: null, trace: null, identity: 'chrome',
       crashWaiters: new Set(), crash: null, crashes: [] };
-    profile.tabs.set(tab.id, tab);
-    if (!profile.activeTabId) profile.activeTabId = tab.id;
-    this.recordStep(profile, { t: Date.now(), type: 'newTab', tabId: tab.id, ...(openerTabId ? { openerTabId } : {}) });
-    profile.host.contentView.addChildView(view);
-    view.setBounds({ x: 0, y: 0, width: profile.viewport.width, height: profile.viewport.height });
+    lane.tabs.set(tab.id, tab);
+    if (!lane.activeTabId) lane.activeTabId = tab.id;
+    this.recordLaneStep(profile, lane, { t: Date.now(), type: 'newTab', tabId: tab.id, ...(openerTabId ? { openerTabId } : {}) });
+    lane.host.contentView.addChildView(view);
+    view.setBounds({ x: 0, y: 0, width: lane.viewport.width, height: lane.viewport.height });
     const contents = view.webContents;
-    contents.setAudioMuted(profile.audioMuted);
-    this.installInteractionHandlers(profile, tab);
-    this.watchRenderer(profile, tab);
+    contents.setAudioMuted(lane.audioMuted);
+    this.installInteractionHandlers(profile, lane, tab);
+    this.watchRenderer(lane, tab);
     contents.on('will-navigate', (event, url) => {
       try { browserUrlOf(url); } catch { event.preventDefault(); }
     });
@@ -1323,7 +1502,7 @@ export class NativeBrowserEngine {
     });
     contents.setWindowOpenHandler(({ url }) => {
       try { browserUrlOf(url); } catch { return { action: 'deny' }; }
-      if (profile.stopping || profile.tabs.size >= MAX_TABS) return { action: 'deny' };
+      if (profile.stopping || lane.stopping || !this.canCreateTab(profile, lane)) return { action: 'deny' };
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
@@ -1335,54 +1514,63 @@ export class NativeBrowserEngine {
           // Electron supplies the popup's existing contents (absent from its public
           // option type, in 33 as in 45). Adopting it preserves window.opener and the navigation.
           const guest = (options as typeof options & { webContents?: WebContents }).webContents;
-          const popup = this.createTab(profile, options.webPreferences, guest, tab.id);
+          const popup = this.createTab(profile, lane, options.webPreferences, guest, tab.id);
           // Its first requests come before any DevTools command can reach it: the session's header
           // rewrite gives them the sign-in identity already when they head for Google.
           if (isGoogleSigninUrl(url)) this.googleSigninContents.add(popup.view.webContents.id);
           // Finish an in-flight remote gesture before hiding its originating tab.
-          void (this.queues.get(profile.id) ?? Promise.resolve()).catch(() => {}).then(() => {
-            if (!profile.stopping && profile.tabs.has(popup.id)) this.activate(profile, popup.id);
-          });
+          void (this.queues.get(`${profile.id}:${lane.id}`)?.tail ?? Promise.resolve()).catch(() => {}).then(() => {
+            if (!lane.stopping && lane.tabs.has(popup.id)) this.activate(profile, lane, popup.id);
+          }).catch(() => {});
           // Not registered any earlier: DevTools misses the popup's first document then, and the
           // runImmediately of this registration would no longer reach it. The preload gives that
           // document's main frame the window.chrome shim before its own scripts (smoke-tested).
           popup.view.webContents.once('did-finish-load', () => {
-            void this.applyViewport(profile, popup).then(() => this.presentActive(profile)).catch(() => {});
+            void this.applyViewport(profile, lane, popup).then(() => this.presentActive(profile, lane)).catch(() => {});
           });
           return popup.view.webContents;
         },
       };
     });
     contents.on('did-navigate', (_event, url) => {
+      tab.pendingUrl = undefined;
       // Only once the navigation has committed: an identity changed during a navigation or a
       // redirect makes Electron cancel it, which breaks the cross-site POSTs of a sign-in.
       if (identityForUrl(url) !== tab.identity) {
-        void this.applyIdentity(profile, tab, url).catch((error: Error) => {
+        void this.applyIdentity(profile, lane, tab, url).catch((error: Error) => {
           console.error(`[native-browser] Could not change the browser identity: ${error.message}`);
         });
       }
-      this.saveTabs(profile);
+      this.saveTabs(profile, lane);
       // A new document: the elements the bubble and the pins were anchored on are gone.
-      profile.bubble?.navigated(tab.id);
-      // Its preload names elements afresh (`a1`…): an old anchor would name another element.
-      for (const [id, pin] of profile.pwaPins) if (pin.tabId === tab.id) profile.pwaPins.delete(id);
+      if (lane === profile.main) {
+        profile.bubble?.navigated(tab.id);
+        // Its preload names elements afresh (`a1`…): an old anchor would name another element.
+        for (const [id, pin] of profile.pwaPins) if (pin.tabId === tab.id) profile.pwaPins.delete(id);
+      }
       // Main frame only (sub-frames emit did-frame-navigate); internal pages and tokens never reach the step.
-      this.recordStep(profile, navigationStep(url, { t: Date.now(), tabId: tab.id }));
+      this.recordLaneStep(profile, lane, navigationStep(url, { t: Date.now(), tabId: tab.id }));
     });
-    contents.on('did-navigate-in-page', () => this.saveTabs(profile));
+    contents.on('did-navigate-in-page', (_event, _url, mainFrame) => {
+      if (mainFrame) tab.pendingUrl = undefined;
+      this.saveTabs(profile, lane);
+    });
+    contents.on('did-fail-load', (_event, _code, _reason, url, mainFrame) => {
+      if (mainFrame && tab.pendingUrl === url) tab.pendingUrl = undefined;
+    });
     const contentsId = contents.id;
     contents.on('destroyed', () => {
       this.googleSigninContents.delete(contentsId);
-      if (profile.stopping || !profile.tabs.delete(tab.id)) return;
-      if (profile.annotation?.active && profile.annotation.tabId === tab.id) this.stopAnnotation(profile, 'tab-closed');
-      this.recordStep(profile, { t: Date.now(), type: 'closeTab', tabId: tab.id });
-      if (!profile.tabs.size) {
-        const replacement = this.createTab(profile);
-        void this.applyViewport(profile, replacement)
+      if (profile.stopping || lane.stopping || !lane.tabs.delete(tab.id)) return;
+      if (lane === profile.main && profile.annotation?.active && profile.annotation.tabId === tab.id) this.stopAnnotation(profile, 'tab-closed');
+      this.recordLaneStep(profile, lane, { t: Date.now(), type: 'closeTab', tabId: tab.id });
+      if (!lane.tabs.size) {
+        const replacement = this.createTab(profile, lane);
+        void this.applyViewport(profile, lane, replacement)
           .then(() => this.cdp(replacement, 'Page.navigate', { url: 'about:blank' })).catch(() => {});
       }
-      if (profile.activeTabId === tab.id) this.activate(profile, profile.tabs.keys().next().value!);
-      this.saveTabs(profile);
+      if (lane.activeTabId === tab.id) this.activate(profile, lane, lane.tabs.keys().next().value!);
+      this.saveTabs(profile, lane);
     });
     return tab;
   }
@@ -1393,10 +1581,10 @@ export class NativeBrowserEngine {
    * sees the tab die, so it is reloaded here, a few times a minute at most (a page that kills its
    * renderer on load must not reload forever).
    */
-  private watchRenderer(profile: BrowserProfile, tab: BrowserTab): void {
+  private watchRenderer(lane: Lane, tab: BrowserTab): void {
     const contents = tab.view.webContents;
     contents.on('render-process-gone', (_event, details) => {
-      if (profile.stopping || contents.isDestroyed()) return;
+      if (lane.stopping || contents.isDestroyed()) return;
       const now = Date.now();
       tab.crashes = tab.crashes.filter((at) => now - at < CRASH_WINDOW_MS);
       tab.crashes.push(now);
@@ -1427,15 +1615,16 @@ export class NativeBrowserEngine {
     tab.uiWaiters.clear();
   }
 
-  private exposeDialog(profile: BrowserProfile, tab: BrowserTab,
+  private exposeDialog(profile: ProfileSession, lane: Lane, tab: BrowserTab,
     details: Pick<BrowserDialog, 'type' | 'message' | 'defaultPrompt' | 'url'>,
     callback: BrowserDialog['respond'], source: BrowserDialog['source']): void {
+    if (profile.stopping || lane.stopping || this.closing) { callback(false, ''); return; }
     const existing = source === 'native'
-      ? [...profile.dialogs.values()].find((pending) => pending.tabId === tab.id && pending.source === 'cdp') : undefined;
+      ? [...lane.dialogs.values()].find((pending) => pending.tabId === tab.id && pending.source === 'cdp') : undefined;
     existing?.cancelTimer();
     const id = existing?.id ?? randomUUID();
     let replied = false;
-    const timer = setTimeout(() => { profile.dialogs.delete(id); pending.respond(false, ''); }, 120_000);
+    const timer = setTimeout(() => { lane.dialogs.delete(id); pending.respond(false, ''); }, 120_000);
     timer.unref();
     const pending: BrowserDialog = { id, tabId: tab.id, ...details, source,
       cancelTimer: () => clearTimeout(timer),
@@ -1444,12 +1633,12 @@ export class NativeBrowserEngine {
         replied = true; clearTimeout(timer); callback(accepted, text);
       },
     };
-    profile.dialogs.set(id, pending);
+    lane.dialogs.set(id, pending);
     this.signalUi(tab);
-    this.detachProfile(profile.id);
+    if (this.presentedOn(profile, lane)) this.detachProfile(profile.id);
   }
 
-  private installInteractionHandlers(profile: BrowserProfile, tab: BrowserTab): void {
+  private installInteractionHandlers(profile: ProfileSession, lane: Lane, tab: BrowserTab): void {
     const contents = tab.view.webContents;
     // Electron has no public dialog delegate (33, still 45.3.2, which emits the same
     // internal event with the same fields). Its internal handler otherwise opens
@@ -1457,58 +1646,58 @@ export class NativeBrowserEngine {
     // real Electron smoke when upgrading the pinned runtime.
     contents.removeAllListeners('-run-dialog');
     (contents as unknown as EventEmitter).on('-run-dialog', (info: any, callback: (accepted: boolean, prompt: string) => void) => {
-      this.exposeDialog(profile, tab, { type: String(info.dialogType),
+      this.exposeDialog(profile, lane, tab, { type: String(info.dialogType),
         message: String(info.messageText ?? '').slice(0, 32_768),
         defaultPrompt: String(info.defaultPromptText ?? '').slice(0, 32_768),
         url: String(info.frame?.url ?? contents.getURL()) }, callback, 'native');
     });
     (contents as unknown as EventEmitter).on('-cancel-dialogs', () => {
-      for (const [id, pending] of profile.dialogs) if (pending.tabId === tab.id) {
-        profile.dialogs.delete(id); pending.respond(false, '');
+      for (const [id, pending] of lane.dialogs) if (pending.tabId === tab.id) {
+        lane.dialogs.delete(id); pending.respond(false, '');
       }
     });
     contents.debugger.on('message', (_event, method, params) => {
       tab.devtools?.handle(method, params);
       if (method === 'Page.javascriptDialogOpening') {
-        if (![...profile.dialogs.values()].some((pending) => pending.tabId === tab.id)) {
-          this.exposeDialog(profile, tab, { type: String(params.type), message: String(params.message).slice(0, 32_768),
+        if (![...lane.dialogs.values()].some((pending) => pending.tabId === tab.id)) {
+          this.exposeDialog(profile, lane, tab, { type: String(params.type), message: String(params.message).slice(0, 32_768),
             defaultPrompt: String(params.defaultPrompt ?? '').slice(0, 32_768), url: String(params.url) },
             (accept, promptText) => {
               void contents.debugger.sendCommand('Page.handleJavaScriptDialog', { accept, promptText }).catch(() => {});
             }, 'cdp');
         }
         this.signalUi(tab);
-        this.detachProfile(profile.id);
+        if (this.presentedOn(profile, lane)) this.detachProfile(profile.id);
         return;
       }
       if (method === 'Page.javascriptDialogClosed') {
-        for (const [id, pending] of profile.dialogs) if (pending.tabId === tab.id && pending.source !== 'ipc') {
-          pending.cancelTimer(); profile.dialogs.delete(id);
+        for (const [id, pending] of lane.dialogs) if (pending.tabId === tab.id && pending.source !== 'ipc') {
+          pending.cancelTimer(); lane.dialogs.delete(id);
         }
         return;
       }
       if (method !== 'Page.fileChooserOpened') return;
       if (!Number.isInteger(params.backendNodeId)) return;
-      if (profile.fileChooser) this.cancelUploads(profile, profile.fileChooser.id);
-      profile.fileChooser = { id: randomUUID(), tabId: tab.id,
+      if (lane.fileChooser) this.cancelUploads(lane, lane.fileChooser.id);
+      lane.fileChooser = { id: randomUUID(), tabId: tab.id,
         multiple: params.mode === 'selectMultiple', backendNodeId: params.backendNodeId };
       this.signalUi(tab);
-      this.detachProfile(profile.id);
+      if (this.presentedOn(profile, lane)) this.detachProfile(profile.id);
     });
     contents.on('context-menu', (event, params) => {
       event.preventDefault();
-      profile.contextMenu = { id: randomUUID(), tabId: tab.id, x: params.x, y: params.y,
+      lane.contextMenu = { id: randomUUID(), tabId: tab.id, x: params.x, y: params.y,
         selectionText: params.formControlType === 'input-password' ? '' : params.selectionText.slice(0, 100_000),
         linkURL: /^https?:/.test(params.linkURL) ? params.linkURL : '', isEditable: params.isEditable };
-      this.detachProfile(profile.id);
+      if (this.presentedOn(profile, lane)) this.detachProfile(profile.id);
     });
     const discardRequests = () => {
-      for (const [id, pending] of profile.dialogs) {
-        if (pending.tabId === tab.id) { profile.dialogs.delete(id); pending.respond(false, ''); }
+      for (const [id, pending] of lane.dialogs) {
+        if (pending.tabId === tab.id) { lane.dialogs.delete(id); pending.respond(false, ''); }
       }
-      if (profile.fileChooser?.tabId === tab.id) this.cancelUploads(profile, profile.fileChooser.id);
-      for (const pending of profile.permissions.values()) if (pending.tabId === tab.id) this.completePermission(profile, pending, false);
-      if (profile.contextMenu?.tabId === tab.id) profile.contextMenu = null;
+      if (lane.fileChooser?.tabId === tab.id) this.cancelUploads(lane, lane.fileChooser.id);
+      for (const pending of lane.permissions.values()) if (pending.tabId === tab.id) this.completePermission(lane, pending, false);
+      if (lane.contextMenu?.tabId === tab.id) lane.contextMenu = null;
     };
     contents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) discardRequests(); });
     contents.once('destroyed', discardRequests);
@@ -1516,11 +1705,12 @@ export class NativeBrowserEngine {
 
   private requestPermission(profileId: string, contents: WebContents, permission: string,
     callback: (allow: boolean) => void, details: unknown): void {
-    const profile = this.profiles.get(profileId);
-    const tab = profile && [...profile.tabs.values()].find((candidate) => candidate.view.webContents === contents);
-    if (!profile || !tab || profile.stopping || !ALLOWED_PERMISSIONS.has(permission) || profile.permissions.size >= 20) {
+    const found = this.tabOf(contents);
+    if (!found || found.profile.id !== profileId || found.profile.stopping || found.lane.stopping
+      || !ALLOWED_PERMISSIONS.has(permission) || found.lane.permissions.size >= 20) {
       callback(false); return;
     }
+    const { profile, lane, tab } = found;
     const request = details as Record<string, unknown>;
     let origin: string;
     try {
@@ -1539,45 +1729,45 @@ export class NativeBrowserEngine {
     const pending: BrowserPermission = {
       id, tabId: tab.id, permission, origin, mediaTypes,
       hostDevices: permission === 'media' || permission === 'geolocation', respond: callback,
-      timer: setTimeout(() => this.completePermission(profile, pending, false), 120_000),
+      timer: setTimeout(() => this.completePermission(lane, pending, false), 120_000),
     };
     pending.timer.unref();
-    profile.permissions.set(id, pending);
+    lane.permissions.set(id, pending);
     this.signalUi(tab);
-    this.detachProfile(profileId);
+    if (this.presentedOn(profile, lane)) this.detachProfile(profileId);
   }
 
-  private completePermission(profile: BrowserProfile, pending: BrowserPermission, allow: boolean): void {
-    if (!profile.permissions.delete(pending.id)) return;
+  private completePermission(lane: Lane, pending: BrowserPermission, allow: boolean): void {
+    if (!lane.permissions.delete(pending.id)) return;
     clearTimeout(pending.timer);
     pending.respond(allow);
   }
 
-  private chooserOf(profile: BrowserProfile, id: unknown): BrowserFileChooser {
-    if (typeof id !== 'string' || profile.fileChooser?.id !== id) throw new BrowserCommandError('This file chooser is no longer pending.', 404);
-    return profile.fileChooser;
+  private chooserOf(lane: Lane, id: unknown): BrowserFileChooser {
+    if (typeof id !== 'string' || lane.fileChooser?.id !== id) throw new BrowserCommandError('This file chooser is no longer pending.', 404);
+    return lane.fileChooser;
   }
 
-  private beginUpload(profile: BrowserProfile, body: Record<string, unknown>): unknown {
-    const chooser = this.chooserOf(profile, body.chooserId);
+  private beginUpload(profile: ProfileSession, lane: Lane, body: Record<string, unknown>): unknown {
+    const chooser = this.chooserOf(lane, body.chooserId);
     const name = browserFileName(body.name);
     if (!Number.isInteger(body.size) || (body.size as number) < 0 || (body.size as number) > BROWSER_MAX_FILE_BYTES) {
       throw new BrowserCommandError('Browser uploads are limited to 100 MiB per file.');
     }
-    const count = [...profile.uploads.values()].filter((upload) => upload.chooserId === chooser.id).length;
-    if (count >= (chooser.multiple ? 20 : 1) || profile.uploads.size >= 200) throw new BrowserCommandError('Too many uploaded browser files.');
+    const count = [...lane.uploads.values()].filter((upload) => upload.chooserId === chooser.id).length;
+    if (count >= (chooser.multiple ? 20 : 1) || lane.uploads.size >= 200) throw new BrowserCommandError('Too many uploaded browser files.');
     const id = randomUUID();
     const directory = join(profile.directory, 'timon-uploads', id);
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const path = join(directory, name);
     writeFileSync(path, '', { mode: 0o600, flag: 'wx' });
-    profile.uploads.set(id, { id, chooserId: chooser.id, name, size: body.size as number, offset: 0, path });
+    lane.uploads.set(id, { id, chooserId: chooser.id, name, size: body.size as number, offset: 0, path });
     return { uploadId: id, offset: 0 };
   }
 
-  private uploadChunk(profile: BrowserProfile, body: Record<string, unknown>): unknown {
-    const upload = typeof body.uploadId === 'string' ? profile.uploads.get(body.uploadId) : undefined;
-    if (!upload || profile.fileChooser?.id !== upload.chooserId) throw new BrowserCommandError('This upload is no longer pending.', 404);
+  private uploadChunk(lane: Lane, body: Record<string, unknown>): unknown {
+    const upload = typeof body.uploadId === 'string' ? lane.uploads.get(body.uploadId) : undefined;
+    if (!upload || lane.fileChooser?.id !== upload.chooserId) throw new BrowserCommandError('This upload is no longer pending.', 404);
     const bytes = browserFileChunk(body.data);
     if (body.offset !== upload.offset || upload.offset + bytes.length > upload.size) throw new BrowserCommandError('Invalid browser upload offset or size.');
     appendFileSync(upload.path, bytes);
@@ -1585,30 +1775,30 @@ export class NativeBrowserEngine {
     return { uploadId: upload.id, offset: upload.offset };
   }
 
-  private async commitUploads(profile: BrowserProfile, body: Record<string, unknown>): Promise<void> {
-    const chooser = this.chooserOf(profile, body.chooserId);
+  private async commitUploads(lane: Lane, body: Record<string, unknown>): Promise<void> {
+    const chooser = this.chooserOf(lane, body.chooserId);
     if (!Array.isArray(body.uploadIds) || !body.uploadIds.length || body.uploadIds.length > (chooser.multiple ? 20 : 1)
       || new Set(body.uploadIds).size !== body.uploadIds.length) throw new BrowserCommandError('Invalid browser upload selection.');
-    const uploads = body.uploadIds.map((id) => typeof id === 'string' ? profile.uploads.get(id) : undefined);
+    const uploads = body.uploadIds.map((id) => typeof id === 'string' ? lane.uploads.get(id) : undefined);
     if (uploads.some((upload) => !upload || upload.chooserId !== chooser.id || upload.offset !== upload.size)) {
       throw new BrowserCommandError('Browser upload is incomplete or belongs to another chooser.');
     }
-    const tab = profile.tabs.get(chooser.tabId);
+    const tab = lane.tabs.get(chooser.tabId);
     if (!tab) throw new BrowserCommandError('The file chooser tab was closed.', 409);
     await this.cdp(tab, 'DOM.setFileInputFiles', { backendNodeId: chooser.backendNodeId, files: uploads.map((upload) => upload!.path) });
-    profile.fileChooser = null;
-    // Chromium reads selected files lazily at form submission. Retain them until this profile stops.
+    lane.fileChooser = null;
+    // Chromium reads selected files lazily at form submission. Retain them until this lane closes.
   }
 
-  private cancelUploads(profile: BrowserProfile, chooserId: unknown): void {
-    const chooser = this.chooserOf(profile, chooserId);
-    for (const [id, upload] of profile.uploads) {
+  private cancelUploads(lane: Lane, chooserId: unknown): void {
+    const chooser = this.chooserOf(lane, chooserId);
+    for (const [id, upload] of lane.uploads) {
       if (upload.chooserId !== chooser.id) continue;
-      rmSync(join(profile.directory, 'timon-uploads', id), { force: true, recursive: true });
-      profile.uploads.delete(id);
+      rmSync(dirname(upload.path), { force: true, recursive: true });
+      lane.uploads.delete(id);
     }
-    profile.fileChooser = null;
-    const tab = profile.tabs.get(chooser.tabId);
+    lane.fileChooser = null;
+    const tab = lane.tabs.get(chooser.tabId);
     if (tab && !tab.view.webContents.isDestroyed()) {
       void this.cdp(tab, 'DOM.resolveNode', { backendNodeId: chooser.backendNodeId }).then(({ object }) => {
         if (!object?.objectId) return;
@@ -1618,7 +1808,7 @@ export class NativeBrowserEngine {
     }
   }
 
-  private registerDownload(profile: BrowserProfile, item: DownloadItem): void {
+  private registerDownload(profile: ProfileSession, item: DownloadItem): void {
     if (profile.downloads.size >= 100 || item.getTotalBytes() > BROWSER_MAX_FILE_BYTES) { item.cancel(); return; }
     const id = randomUUID();
     const directory = join(profile.directory, 'timon-downloads');
@@ -1638,13 +1828,13 @@ export class NativeBrowserEngine {
     });
   }
 
-  private saveDownloads(profile: BrowserProfile): void {
+  private saveDownloads(profile: ProfileSession): void {
     try {
       writeFileSync(join(profile.directory, 'timon-downloads.json'), JSON.stringify([...profile.downloads.values()].map(({ item: _item, ...data }) => data)), { mode: 0o600 });
     } catch (error) { console.error('[native-browser] Could not save download list', error); }
   }
 
-  private restoreDownloads(profile: BrowserProfile): void {
+  private restoreDownloads(profile: ProfileSession): void {
     rmSync(join(profile.directory, 'timon-uploads'), { recursive: true, force: true });
     try {
       const rows: unknown = JSON.parse(readFileSync(join(profile.directory, 'timon-downloads.json'), 'utf8'));
@@ -1659,13 +1849,13 @@ export class NativeBrowserEngine {
     } catch { /* A deleted download or corrupt list must not prevent opening a profile. */ }
   }
 
-  private downloadOf(profile: BrowserProfile, id: unknown): BrowserDownload {
+  private downloadOf(profile: ProfileSession, id: unknown): BrowserDownload {
     const download = typeof id === 'string' ? profile.downloads.get(id) : undefined;
     if (!download) throw new BrowserCommandError('The download does not belong to this browser profile.', 404);
     return download;
   }
 
-  private readDownload(profile: BrowserProfile, body: Record<string, unknown>): unknown {
+  private readDownload(profile: ProfileSession, body: Record<string, unknown>): unknown {
     const download = this.downloadOf(profile, body.downloadId);
     if (download.state !== 'completed') throw new BrowserCommandError('The browser download is not complete.', 409);
     const length = body.length ?? BROWSER_FILE_CHUNK_BYTES;
@@ -1810,21 +2000,21 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
     return tab.prepared;
   }
 
-  private async applyViewport(profile: BrowserProfile, tab: BrowserTab): Promise<void> {
+  private async applyViewport(profile: ProfileSession, lane: Lane, tab: BrowserTab): Promise<void> {
     // A WebContents needs a first document before DevTools: Electron 33 could crash in device
     // emulation, and on 45.3.2 the first command (Page.enable) never answers at all (probed headless).
     if (!tab.view.webContents.getURL()) await tab.view.webContents.loadURL('about:blank');
     await this.cdp(tab, 'Page.enable');
     await this.cdp(tab, 'Page.setInterceptFileChooserDialog', { enabled: true });
     await this.prepareDocuments(tab);
-    const { width, height, mobile } = profile.viewport;
+    const { width, height, mobile } = lane.viewport;
     tab.view.setBounds({ x: 0, y: 0, width, height });
     await this.cdp(tab, 'Emulation.setDeviceMetricsOverride', {
       width, height, mobile, deviceScaleFactor: 1, screenWidth: width, screenHeight: height,
     });
     await this.cdp(tab, 'Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: 1 });
     await this.cdp(tab, 'Emulation.setFocusEmulationEnabled', { enabled: true });
-    await this.applyIdentity(profile, tab, tab.view.webContents.getURL());
+    await this.applyIdentity(profile, lane, tab, tab.view.webContents.getURL());
   }
 
   /**
@@ -1833,11 +2023,11 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
    * which reaches the document already loaded and its later requests at once; never through the
    * contents' own `setUserAgent`, which reloads a page that is still loading.
    */
-  private async applyIdentity(profile: BrowserProfile, tab: BrowserTab, url: string): Promise<void> {
+  private async applyIdentity(profile: ProfileSession, lane: Lane, tab: BrowserTab, url: string): Promise<void> {
     const identity = identityForUrl(url);
     const desktopAgent = desktopUserAgent(profile.session.getUserAgent());
     const chrome = chromeVersion(desktopAgent);
-    const { mobile } = profile.viewport;
+    const { mobile } = lane.viewport;
     const applied = identityOverride(identity, mobile ? mobileUserAgent(chrome) : desktopAgent,
       userAgentMetadata(chrome, mobile, process.platform, process.getSystemVersion()));
     tab.identity = identity;
@@ -1863,48 +2053,59 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
     if (timer) clearTimeout(timer);
   }
 
-  private activate(profile: BrowserProfile, tabId: string): void {
-    this.tabId(profile, tabId);
-    if (this.presentations.has(profile.id)) this.parkPresented(profile);
-    if (profile.activeTabId !== tabId) this.recordStep(profile, { t: Date.now(), type: 'switchTab', tabId });
-    if (profile.annotation?.active && profile.annotation.tabId !== tabId) this.stopAnnotation(profile, 'tab-change');
-    profile.activeTabId = tabId;
-    this.presentActive(profile);
-    this.saveTabs(profile);
+  private activate(profile: ProfileSession, lane: Lane, tabId: string): void {
+    this.tabId(lane, tabId);
+    if (this.presentedOn(profile, lane)) this.parkPresented(profile);
+    if (lane === profile.main) {
+      if (lane.activeTabId !== tabId) this.recordStep(profile, { t: Date.now(), type: 'switchTab', tabId });
+      if (profile.annotation?.active && profile.annotation.tabId !== tabId) this.stopAnnotation(profile, 'tab-change');
+    }
+    lane.activeTabId = tabId;
+    this.presentActive(profile, lane);
+    this.saveTabs(profile, lane);
   }
 
-  private presentActive(profile: BrowserProfile): void {
-    const active = this.active(profile);
-    const presentation = this.presentations.get(profile.id) ?? null;
-    for (const tab of profile.tabs.values()) tab.view.setVisible(tab === active);
+  private presentActive(profile: ProfileSession, lane: Lane): void {
+    if (lane.stopping) return;
+    const active = this.active(lane);
+    const presentation = this.presentedOn(profile, lane);
+    for (const tab of lane.tabs.values()) tab.view.setVisible(tab === active);
     if (presentation && !presentation.window.isDestroyed()) {
-      profile.host.contentView.removeChildView(active.view);
+      lane.host.contentView.removeChildView(active.view);
       presentation.window.contentView.addChildView(active.view);
       active.view.setBounds(presentation.bounds);
       // Adding the page's view put it above the bubble and the pins (spike #481): they go back on top.
       profile.overlay?.raise();
     } else {
-      profile.host.contentView.addChildView(active.view);
-      active.view.setBounds({ x: 0, y: 0, width: profile.viewport.width, height: profile.viewport.height });
+      lane.host.contentView.addChildView(active.view);
+      active.view.setBounds({ x: 0, y: 0, width: lane.viewport.width, height: lane.viewport.height });
     }
   }
 
-  private parkPresented(profile: BrowserProfile): void {
-    const presentation = this.presentations.get(profile.id) ?? null;
-    if (!presentation || presentation.profileId !== profile.id) return;
-    const active = profile.tabs.get(profile.activeTabId);
-    if (!active) return;
-    if (!presentation.window.isDestroyed()) presentation.window.contentView.removeChildView(active.view);
-    profile.host.contentView.addChildView(active.view);
-    active.view.setBounds({ x: 0, y: 0, width: profile.viewport.width, height: profile.viewport.height });
+  /** The presentation showing this lane, if any: a window presents one lane of a profile at a time. */
+  private presentedOn(profile: ProfileSession, lane: Lane): Presentation | undefined {
+    const presentation = this.presentations.get(profile.id);
+    return presentation?.profileId === profile.id && presentation.laneId === lane.id ? presentation : undefined;
   }
 
-  private removeView(profile: BrowserProfile, tab: BrowserTab): void {
-    const presentation = this.presentations.get(profile.id);
+  private parkPresented(profile: ProfileSession): void {
+    const presentation = this.presentations.get(profile.id) ?? null;
+    if (!presentation || presentation.profileId !== profile.id) return;
+    const lane = presentation.laneId === MAIN_BROWSER_LANE ? profile.main : profile.lanes.get(presentation.laneId);
+    if (!lane) return;
+    const active = lane.tabs.get(lane.activeTabId);
+    if (!active) return;
+    if (!presentation.window.isDestroyed()) presentation.window.contentView.removeChildView(active.view);
+    lane.host.contentView.addChildView(active.view);
+    active.view.setBounds({ x: 0, y: 0, width: lane.viewport.width, height: lane.viewport.height });
+  }
+
+  private removeView(profile: ProfileSession, lane: Lane, tab: BrowserTab): void {
+    const presentation = this.presentedOn(profile, lane);
     if (presentation && !presentation.window.isDestroyed()) {
       presentation.window.contentView.removeChildView(tab.view);
     }
-    profile.host.contentView.removeChildView(tab.view);
+    lane.host.contentView.removeChildView(tab.view);
   }
 
   /** Called only after main verifies its own UI sender. Ticket binds the selected profile. */
@@ -1915,6 +2116,10 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
       throw new BrowserCommandError('Browser presentation ticket is invalid or expired.', 403);
     }
     const profile = this.requireProfile(profileId);
+    const laneId = this.tickets.laneOf(request.viewToken as string);
+    const lane = this.laneOf(profile, laneId);
+    if (!lane) throw new BrowserCommandError('The requested browser lane is not open.', 404);
+    const viewport = lane.viewport;
     const raw = objectOf(request.bounds);
     const bounds = { x: raw.x, y: raw.y, width: raw.width, height: raw.height };
     if (Object.values(bounds).some((n) => typeof n !== 'number' || !Number.isFinite(n))) {
@@ -1922,26 +2127,28 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
     }
     const rectangle = Object.fromEntries(Object.entries(bounds).map(([key, n]) => [key, Math.round(n as number)])) as unknown as Rectangle;
     const [windowWidth = 0, windowHeight = 0] = window.getContentSize();
-    if (rectangle.x < 0 || rectangle.y < 0 || rectangle.width !== profile.viewport.width
-      || rectangle.height !== profile.viewport.height || rectangle.x + rectangle.width > windowWidth
+    if (rectangle.x < 0 || rectangle.y < 0 || rectangle.width !== viewport.width
+      || rectangle.height !== viewport.height || rectangle.x + rectangle.width > windowWidth
       || rectangle.y + rectangle.height > windowHeight) {
-      console.error('[native-browser] Invalid attachment bounds', { bounds: rectangle, viewport: profile.viewport, windowWidth, windowHeight });
+      console.error('[native-browser] Invalid attachment bounds', { bounds: rectangle, viewport, windowWidth, windowHeight });
       throw new BrowserCommandError('Native panel bounds must fit the window and match the browser viewport.');
     }
     const locale = typeof request.locale === 'string' && /^[a-z]{2}(?:-[A-Za-z0-9]{2,8})?$/.test(request.locale) ? request.locale : null;
     const scheme = request.scheme === 'light' || request.scheme === 'dark' ? request.scheme : null;
     // The app renews the presentation every 25 s: the bubble being typed in keeps its view and the keyboard.
-    const same = this.presentations.get(profileId)?.window === window;
+    const previous = this.presentations.get(profileId);
+    const same = previous?.window === window && previous.laneId === laneId;
     const typing = same && profile.overlay?.bubbleContents?.isFocused() === true;
     // A window has one panel; a profile's active tab can belong to only one window.
     for (const [id, presented] of this.presentations) {
       if (id !== profileId && presented.window === window) this.detachProfile(id);
     }
     this.detachProfile(profileId, { keepOverlay: same, refocus: !same });
-    const presentation: Presentation = { profileId, window, bounds: rectangle, conversation: conversationOf(request.conversation), locale, scheme };
+    const presentation: Presentation = { profileId, laneId, window, bounds: rectangle, conversation: conversationOf(request.conversation), locale, scheme };
     this.presentations.set(profileId, presentation);
-    this.presentActive(profile);
-    if (profile.overlay) {
+    this.presentActive(profile, lane);
+    // The annotation bubble and its pins belong to the user's own lane.
+    if (profile.overlay && lane === profile.main) {
       profile.overlay.attach(window);
       profile.bubble?.setLocale(this.bubbleLocale(presentation));
       profile.bubble?.layout();
@@ -1979,18 +2186,18 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
     this.presentations.delete(profileId);
   }
 
-  private saveTabs(profile: BrowserProfile): void {
-    if (profile.stopping) return;
-    const tabs = [...profile.tabs.values()];
+  private saveTabs(profile: ProfileSession, lane: Lane): void {
+    if (lane !== profile.main || profile.stopping || lane.stopping) return;
+    const tabs = [...lane.tabs.values()];
     try {
       writeFileSync(join(profile.directory, 'timon-tabs.json'), JSON.stringify({
         urls: tabs.map(({ view }) => view.webContents.getURL() || 'about:blank'),
-        activeIndex: tabs.findIndex(({ id }) => id === profile.activeTabId), viewport: profile.viewport,
+        activeIndex: tabs.findIndex(({ id }) => id === lane.activeTabId), viewport: lane.viewport,
       }), { mode: 0o600 });
     } catch (error) { console.error('[native-browser] Could not persist tabs', error); }
   }
 
-  private scheduleCookieFlush(profile: BrowserProfile): void {
+  private scheduleCookieFlush(profile: ProfileSession): void {
     if (profile.cookieFlush) return;
     profile.cookieFlush = setTimeout(() => {
       profile.cookieFlush = null;
@@ -1999,7 +2206,7 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
   }
 
   /** Covers a crash or a killed shell: stopProfile's flush never runs then. */
-  private flushProfile(profile: BrowserProfile): void {
+  private flushProfile(profile: ProfileSession): void {
     if (profile.stopping) return;
     profile.session.flushStorageData();
     profile.session.cookies.flushStore().catch((error: Error) => {
@@ -2007,10 +2214,36 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
     });
   }
 
+  private releaseDialogs(lane: Lane): void {
+    for (const pending of lane.dialogs.values()) pending.respond(false, '');
+    lane.dialogs.clear();
+  }
+
+  private destroyLane(profile: ProfileSession, lane: Lane): void {
+    lane.stopping = true;
+    this.releaseDialogs(lane);
+    for (const pending of lane.permissions.values()) this.completePermission(lane, pending, false);
+    lane.fileChooser = null;
+    for (const tab of lane.tabs.values()) {
+      this.removeView(profile, lane, tab);
+      if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close({ waitForBeforeUnload: false });
+    }
+    lane.tabs.clear();
+    lane.host.destroy();
+    for (const upload of lane.uploads.values()) {
+      try { rmSync(dirname(upload.path), { recursive: true, force: true }); }
+      catch (error) { console.error('[native-browser] Could not remove browser upload', error); }
+    }
+    lane.uploads.clear();
+  }
+
   /** Returns the recording it ends: the provider has no push channel, so `stop` hands it to the daemon. */
   private async stopProfile(profileId: string): Promise<RecordingResult | null> {
     const profile = this.profiles.get(profileId);
     if (!profile) return null;
+    this.saveTabs(profile, profile.main);
+    profile.stopping = true;
+    for (const laneId of profile.lanes.keys()) this.closeLane(profile, laneId);
     const recording = profile.recording;
     recording?.stop('profile-stopped');
     profile.recording = null;
@@ -2022,31 +2255,21 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
     profile.overlay?.close();
     profile.overlay = null;
     profile.bubble = null;
+    this.detachProfile(profileId);
+    this.destroyLane(profile, profile.main);
     // A sign-in still open is kept, not lost: its cookies are copied before the session is flushed.
     await this.chromeSignin.finish(profileId).catch(() => {});
     if (profile.storageFlush) clearInterval(profile.storageFlush);
     if (profile.cookieFlush) clearTimeout(profile.cookieFlush);
     profile.storageFlush = profile.cookieFlush = null;
-    this.detachProfile(profileId);
-    this.saveTabs(profile);
-    profile.stopping = true;
-    for (const pending of profile.dialogs.values()) pending.respond(false, '');
-    profile.dialogs.clear();
-    for (const pending of profile.permissions.values()) this.completePermission(profile, pending, false);
     for (const download of profile.downloads.values()) download.item?.cancel();
     this.saveDownloads(profile);
     this.tickets.revoke(profileId);
     this.profiles.delete(profileId);
-    for (const tab of profile.tabs.values()) {
-      this.removeView(profile, tab);
-      tab.view.webContents.close({ waitForBeforeUnload: false });
-    }
-    profile.tabs.clear();
     try {
       profile.session.flushStorageData();
       await profile.session.cookies.flushStore();
     } finally {
-      profile.host.destroy();
       rmSync(join(profile.directory, 'timon-uploads'), { recursive: true, force: true });
     }
     return recording?.result() ?? null;
@@ -2056,10 +2279,10 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
     this.closing = true;
     // Release sync page prompts before waiting for any suspended input/evaluation.
     for (const profile of this.profiles.values()) {
-      for (const pending of profile.dialogs.values()) pending.respond(false, '');
-      profile.dialogs.clear();
+      for (const laneId of profile.lanes.keys()) this.closeLane(profile, laneId);
+      this.releaseDialogs(profile.main);
     }
-    await Promise.allSettled([...this.queues.values()]);
+    await Promise.allSettled([...this.queues.values()].map(({ tail }) => tail));
     this.detach();
     const results = await Promise.allSettled([...this.profiles.keys()].map((profileId) => this.stopProfile(profileId)));
     for (const result of results) {
@@ -2082,20 +2305,20 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
    * had a pointer starts a short way off the target instead of teleporting onto it.
    */
   private async glidePointer(
-    profile: BrowserProfile, tab: BrowserTab, target: PointerPoint,
+    lane: Lane, tab: BrowserTab, target: PointerPoint,
     params: Record<string, unknown>, targetWidth: number | undefined,
   ): Promise<void> {
     const from = pointerPositions.get(tab) ?? {
-      x: Math.min(profile.viewport.width - 1, Math.max(0, target.x + (Math.random() < 0.5 ? -1 : 1) * (60 + Math.random() * 140))),
-      y: Math.min(profile.viewport.height - 1, Math.max(0, target.y + (Math.random() < 0.5 ? -1 : 1) * (40 + Math.random() * 100))),
+      x: Math.min(lane.viewport.width - 1, Math.max(0, target.x + (Math.random() < 0.5 ? -1 : 1) * (60 + Math.random() * 140))),
+      y: Math.min(lane.viewport.height - 1, Math.max(0, target.y + (Math.random() < 0.5 ? -1 : 1) * (40 + Math.random() * 100))),
     };
-    for (const step of pointerPath(from, target, { targetWidth, viewport: profile.viewport })) {
+    for (const step of pointerPath(from, target, { targetWidth, viewport: lane.viewport })) {
       if (step.delayMs) await new Promise((resolve) => setTimeout(resolve, step.delayMs));
       await this.cdp(tab, 'Input.dispatchMouseEvent', { ...params, x: step.x, y: step.y, type: 'mouseMoved' });
     }
   }
 
-  private async input(profile: BrowserProfile, tab: BrowserTab, event: Record<string, unknown>): Promise<void> {
+  private async input(lane: Lane, tab: BrowserTab, event: Record<string, unknown>): Promise<void> {
     let modifiers = 0;
     if (Array.isArray(event.modifiers)) {
       for (const modifier of event.modifiers) {
@@ -2143,8 +2366,8 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
     }
     if (!['click', 'down', 'up', 'move', 'wheel'].includes(String(event.type))) throw new BrowserCommandError('Unknown browser input type.');
     const { x, y } = event;
-    if (typeof x !== 'number' || !Number.isFinite(x) || x < 0 || x >= profile.viewport.width
-      || typeof y !== 'number' || !Number.isFinite(y) || y < 0 || y >= profile.viewport.height) {
+    if (typeof x !== 'number' || !Number.isFinite(x) || x < 0 || x >= lane.viewport.width
+      || typeof y !== 'number' || !Number.isFinite(y) || y < 0 || y >= lane.viewport.height) {
       throw new BrowserCommandError('Pointer coordinates are outside the browser viewport.');
     }
     const button = event.button ?? 'left';
@@ -2162,7 +2385,7 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
     const opensMenu = event.type === 'click' || event.type === (process.platform === 'win32' ? 'up' : 'down');
     // Only the agents' tools ask for `natural`: a person driving the page already moves like one.
     if (event.natural === true && event.type !== 'wheel' && event.type !== 'up' && naturalPointerEnabled()) {
-      await this.glidePointer(profile, tab, { x, y }, glideParams({ type: String(event.type), button: params.button, buttons: buttons as number }, { x, y, modifiers }), typeof event.targetWidth === 'number' ? event.targetWidth : undefined);
+      await this.glidePointer(lane, tab, { x, y }, glideParams({ type: String(event.type), button: params.button, buttons: buttons as number }, { x, y, modifiers }), typeof event.targetWidth === 'number' ? event.targetWidth : undefined);
     }
     const menu = button === 'right' && opensMenu ? nextContextMenu(tab.view.webContents, CONTEXT_MENU_WAIT_MS) : null;
     pointerPositions.set(tab, { x, y });

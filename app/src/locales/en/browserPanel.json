@@ -104,7 +104,19 @@
       "chromeSigninKept": "You can run this again at any time: Chrome remembers its own sign-in.",
       "chromeSigninRejected": "Google refused to sign you in from this browser. Sign in with Chrome instead: when you are done, Timon copies the sign-in here and takes you back to the page.",
       "chromeSigninRejectedSite": "Google refused to sign you in to this site from this browser. Open Chrome: the site opens there. Sign in to it as usual, then come back and press Done.",
-      "googleSigninBanner": "Google refused to sign you in from this browser."
+      "googleSigninBanner": "Google refused to sign you in from this browser.",
+      "lanes": {
+        "choose": "Whose tabs to show",
+        "title": "Tabs on this profile",
+        "yours": "Your tabs",
+        "agent": "An agent",
+        "tabCount": "{count, plural, one {# tab} other {# tabs}}",
+        "watching": "Showing {agent}'s tabs",
+        "sharedSite": "{site} is open in two sets of tabs",
+        "sharedSiteHint": "Two sets of tabs on one site share its sign-ins and saved data, and can undo each other's work.",
+        "sharedSiteNow": "Another set of tabs is on this site: they share its sign-ins and saved data.",
+        "ended": "The agent's tabs closed: back to yours."
+      }
     },
     "windowTitle": "Browser — {agent}",
     "recording": {

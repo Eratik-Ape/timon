@@ -19,6 +19,7 @@ const {
   startElicitationExpiry, withdrawHostRequest, withdrawnElicitationMission,
 } = await import('./elicitations.js');
 const { onQuestionEvent } = await import('./question-bus.js');
+const { startNotificationResolver } = await import('./notifications.js');
 const { pluginQuestionEventFromBus } = await import('./plugins/question-events.js');
 type Answer = import('./backends/types.js').HostRequestAnswer;
 type BusEvent = import('./question-bus.js').QuestionBusEvent;
@@ -265,4 +266,59 @@ test('a process that throws on the answer does not break the daemon', () => {
   });
   const card = lastCard('m-chat');
   assert.deepEqual(answerElicitation(card.id, { action: 'decline' }, user), { ok: true });
+});
+
+test('an open card posts an action_required notification, and every way it closes retires it', () => {
+  const stop = startNotificationResolver();
+  const mine = (anchor: string) => dbApi.listActiveNotificationsByMission('m-chat', 'action_required').filter((n) => n.anchor === anchor);
+  try {
+    // Answered by the person.
+    ask('m-chat');
+    const answered = lastCard('m-chat');
+    const [note] = mine(answered.id);
+    assert.ok(note, 'the card was announced');
+    assert.equal(note.urgent, 1);
+    assert.equal(note.mission_id, 'm-chat');
+    assert.equal(note.expires_at, answered.expiresAt);
+    assert.match(note.title, /gmailmcp/);
+    assert.equal(JSON.parse(note.message_code ?? '{}').code, 'elicitation_requested');
+    answerElicitation(answered.id, { action: 'decline' }, user);
+    assert.equal(mine(answered.id).length, 0, 'answered');
+
+    // Cancelled with the turn.
+    ask('m-chat');
+    const stopped = lastCard('m-chat');
+    assert.equal(mine(stopped.id).length, 1);
+    cancelMissionElicitations('m-chat', 'interrupted');
+    assert.equal(mine(stopped.id).length, 0, 'cancelled');
+
+    // Given up by the CLI.
+    const { requestId } = ask('m-chat');
+    const withdrawn = lastCard('m-chat');
+    assert.equal(mine(withdrawn.id).length, 1);
+    withdrawHostRequest('m-chat', { type: 'host_request_cancelled', requestId });
+    assert.equal(mine(withdrawn.id).length, 0, 'withdrawn');
+
+    // A request declined at once opens no card, so notifies nobody.
+    const before = dbApi.listActiveNotificationsByMission('m-chat', 'action_required').length;
+    ask('m-chat', { unattended: true });
+    assert.equal(dbApi.listActiveNotificationsByMission('m-chat', 'action_required').length, before);
+  } finally {
+    stop();
+  }
+});
+
+test('a card nobody answers in time retires its notification', async () => {
+  const stop = startNotificationResolver();
+  try {
+    ask('m-chat');
+    const card = lastCard('m-chat');
+    const live = () => dbApi.listActiveNotificationsByMission('m-chat', 'action_required').filter((n) => n.anchor === card.id);
+    assert.equal(live().length, 1);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(listElicitations('m-chat').filter((v) => v.id === card.id).length, 0, 'timed out');
+    assert.equal(live().length, 0);
+  } finally {
+    stop();
+  }
 });

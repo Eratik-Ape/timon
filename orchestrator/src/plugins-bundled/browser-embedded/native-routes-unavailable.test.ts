@@ -17,7 +17,7 @@ import { issueMissionApiToken } from '../../users/api-tokens.js';
 import { hashSessionToken, SESSION_COOKIE } from '../../users/session.js';
 import { createDaemonAuthMiddleware } from '../http/auth.js';
 import { registerNativeBrowserRoutes } from './native-routes.js';
-import { NativeBrowserError } from '../../native-browser-provider.js';
+import { browserCommandTimeout, NativeBrowserError } from '../../native-browser-provider.js';
 import { apiError } from '../../api-error.js';
 import { builtInBrowserRefusal } from '../../built-in-browser.js';
 
@@ -39,10 +39,15 @@ let explained = 0;
 const app = express();
 app.use(createDaemonAuthMiddleware({ required: true, token: 'unavailable-test-daemon' }));
 app.use(express.json());
+// `shared`: each command reaches the fake as sent, without the lane opening a mission's first command adds.
 registerNativeBrowserRoutes(app, {
+  laneMode: () => 'shared',
   capabilities: async () => ({ available: false, reason: desktopDown.error, refusal: desktopDown, chrome: { available: true, name: 'Chrome' } }),
   detectChrome: () => ({ found: false, reason: 'none' }),
-  call: async () => { throw new NativeBrowserError(desktopDown, 503); },
+  call: async (_profile, command) => {
+    if (command.url === 'https://slow.example.test') throw new NativeBrowserError(browserCommandTimeout(), 504);
+    throw new NativeBrowserError(desktopDown, 503);
+  },
   unavailable: async () => { explained += 1; return hostDown; },
 });
 const server = app.listen(0, '127.0.0.1');
@@ -83,4 +88,14 @@ test('an agent is told the server browser is down, not to retry, and what the us
   assert.match(String(res.json.error), /Do not retry the browser: tell the user/);
   assert.match(String(res.json.error), /timon service install/);
   assert.ok(explained > before);
+});
+
+test('a slow page reaches the agent as a timeout it may retry, never as a closed desktop', async () => {
+  const before = explained;
+  const res = await call('mission/command', { action: 'navigate', url: 'https://slow.example.test' }, 'mission');
+  assert.equal(res.status, 504);
+  assert.equal(res.json.code, 'browser_command_timeout');
+  assert.match(String(res.json.error), /retry once/);
+  assert.doesNotMatch(String(res.json.error), /Open Timon desktop|Do not retry|do not retry/);
+  assert.equal(explained, before);
 });

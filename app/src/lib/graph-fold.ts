@@ -129,6 +129,16 @@ export function foldedStates(
   return out;
 }
 
+/**
+ * Whether a node's pulse ring turns, from the state shown on it at the last
+ * poll. Only work lights it: a finished turn (`idle`, a persistent mission
+ * still open), a finished mission (`done`) or no entry at all (the mission
+ * aged out of the active list) puts it out, whatever lit it before.
+ */
+export function pulseRingLit(state: AgentLiveState | null | undefined): boolean {
+  return state === 'thinking' || state === 'needs_action';
+}
+
 /** Reads the user's overrides, tolerating a missing or corrupted entry. */
 export function parseFoldOverrides(raw: string | null): Map<string, boolean> {
   if (!raw) return new Map();

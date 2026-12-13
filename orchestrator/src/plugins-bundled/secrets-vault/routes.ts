@@ -27,6 +27,7 @@ import type { Request, Response, Router } from 'express';
 import { z } from 'zod';
 import { dbApi } from '../../db.js';
 import { BrokerDeniedError, brokerGitCredential, brokerHttpCall } from '../../secrets/broker.js';
+import { brokerMultipartSchema } from '../../secrets/broker-upload.js';
 import {
   SecretStoreError,
   createSecret,
@@ -153,6 +154,8 @@ const BROKER_STATUS: Record<string, number> = {
   'no-grant': 403,
   'host-denied': 403,
   'policy-denied': 403,
+  'file-denied': 403,
+  'file-too-large': 413,
   'wrong-type': 400,
   'bad-request': 400,
   'bad-spec': 500,
@@ -198,6 +201,11 @@ export function registerRoutes(router: Router, opts: SecretRouteOptions = {}): v
         res.status(400).json({ error: 'identity and path are required' });
         return;
       }
+      const multipart = brokerMultipartSchema.optional().safeParse(b['multipart']);
+      if (!multipart.success) {
+        res.status(400).json({ error: 'multipart requires 1 to 16 file parts with local paths, and optional string fields', code: 'bad-request' });
+        return;
+      }
       try {
         const result = await brokerHttpCall(
           {
@@ -207,6 +215,7 @@ export function registerRoutes(router: Router, opts: SecretRouteOptions = {}): v
             host: typeof b['host'] === 'string' ? b['host'] : undefined,
             headers: isStringMap(b['headers']) ? b['headers'] : undefined,
             body: b['body'],
+            multipart: multipart.data,
           },
           callerFromRequest(req),
         );

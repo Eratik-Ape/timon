@@ -223,14 +223,6 @@ export async function headSha(cwd: string): Promise<string | null> {
 }
 
 /**
- * Creates a worktree for a task. Idempotent: if a worktree for this
- * `taskId` already exists on disk, returns its info without recreating it.
- *
- * `repoCwd` must point to the main repo (typically the agent's cfg.cwd).
- * `git worktree add` runs there; the worktree lands
- * in WORKTREES_ROOT/<taskId>.
- */
-/**
  * Free space where new worktrees land, against `TIMON_DISK_MIN_FREE_MB`. The
  * dispatcher pauses on it; `createWorktree` refuses on it.
  */
@@ -242,7 +234,39 @@ export function worktreeDiskGate(free?: (dir: string) => number | null): DiskGat
   return diskGate([WORKTREES_ROOT, TIMON_HOME], Math.max(0, floorMb) * 1024 * 1024, free);
 }
 
-export async function createWorktree(
+/** The preparation of each worktree folder in flight, to queue the next one behind it. */
+const preparing = new Map<string, Promise<unknown>>();
+
+/**
+ * Creates a worktree for a task. Idempotent: if a worktree for this
+ * `taskId` already exists on disk, returns its info without recreating it.
+ *
+ * `repoCwd` must point to the main repo (typically the agent's cfg.cwd).
+ * `git worktree add` runs there; the worktree lands
+ * in WORKTREES_ROOT/<taskId>.
+ *
+ * One preparation at a time per task worktree. Two callers that read the same
+ * PENDING task (two dispatch passes, a pass and `worktree_create`) both saw no
+ * branch, and the second `git worktree add -b` failed on "reference already
+ * exists", blocking a task whose mission the first one launched (TODO #1350).
+ * Queued, the second finds the first one's complete worktree and reuses it.
+ */
+export function createWorktree(
+  taskId: string,
+  repoCwd: string,
+  base?: string,
+  branchName?: string,
+): Promise<WorktreeInfo> {
+  const path = join(WORKTREES_ROOT, taskId);
+  const previous = preparing.get(path) ?? Promise.resolve();
+  const run = previous.then(() => prepareWorktree(taskId, repoCwd, base, branchName));
+  const settled = run.then(() => undefined, () => undefined);
+  preparing.set(path, settled);
+  void settled.then(() => { if (preparing.get(path) === settled) preparing.delete(path); });
+  return run;
+}
+
+async function prepareWorktree(
   taskId: string,
   repoCwd: string,
   base?: string,

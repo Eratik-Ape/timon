@@ -36,6 +36,8 @@ test('every card event is heard, the lengthened delay included, and the unsubscr
   const heard: string[] = [];
   const stop = subscribePendingPermissionChanges((id) => heard.push(id), stream.on);
   assert.ok(PENDING_PERMISSION_EVENTS.includes('permission_timeout_adapted'));
+  assert.ok(PENDING_PERMISSION_EVENTS.includes('elicitation_request'), 'an MCP elicitation moves the line too');
+  assert.ok(PENDING_PERMISSION_EVENTS.includes('elicitation_resolved'));
   for (const type of PENDING_PERMISSION_EVENTS) stream.emit(type, frame(type));
   stream.emit('mission_complete', frame('other'));
   assert.deepEqual(heard, [...PENDING_PERMISSION_EVENTS]);

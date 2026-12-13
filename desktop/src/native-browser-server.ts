@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { chmod, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { replaceFile } from './replace-file.js';
-import { authorizedBearer, BrowserCommandError, objectOf } from './native-browser-protocol.js';
+import { authorizedBearer, BrowserCommandError, laneIdOf, MAIN_BROWSER_LANE, objectOf } from './native-browser-protocol.js';
 
 export interface NativeBrowserProviderDescriptor {
   version: 1;
@@ -23,9 +23,16 @@ export interface ProviderTargets {
 export function providerCommand(targets: () => ProviderTargets): (body: Record<string, unknown>) => Promise<unknown> {
   return (body) => {
     const { browser, media } = targets();
-    if (typeof body.action === 'string' && body.action.startsWith('media')) return media.command(body);
+    if (typeof body.action === 'string' && body.action.startsWith('media')) {
+      if (laneIdOf(body.laneId) !== MAIN_BROWSER_LANE) {
+        return Promise.reject(new BrowserCommandError('Browser streaming requires the main lane.', 403));
+      }
+      return media.command(body);
+    }
     // A stopped profile ends its streams first: they would capture a closed tab.
-    if (body.action === 'stop' && typeof body.profileId === 'string') media.closeProfile(body.profileId);
+    if (body.action === 'stop' && typeof body.profileId === 'string' && laneIdOf(body.laneId) === MAIN_BROWSER_LANE) {
+      media.closeProfile(body.profileId);
+    }
     return browser.command(body);
   };
 }

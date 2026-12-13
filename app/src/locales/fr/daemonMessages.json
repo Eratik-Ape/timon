@@ -263,6 +263,10 @@
       "title": "Permission requise : `{tool}`",
       "body": "L’agent {agent} demande l’autorisation d’utiliser `{tool}`.{minutes, plural, =0 {} other { Mission autonome : sans réponse sous # min, refus automatique.}}"
     },
+    "elicitation_requested": {
+      "title": "Confirmation demandée : {server}",
+      "body": "L’agent {agent} attend votre réponse de la part de {server}."
+    },
     "device_paired": {
       "title": "Nouvel appareil connecté",
       "body": "« {name} » a été appairé à votre compte. Si ce n’était pas vous, révoquez-le dans {settingsPath}."

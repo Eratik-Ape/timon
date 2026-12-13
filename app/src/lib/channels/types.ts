@@ -46,6 +46,8 @@ export type InboundMessage = {
   channel: string;
   externalId?: string;
   text: string;
+  /** Set when the message is a built-in chat command that must not reach an agent. */
+  command?: 'start';
   attachments?: { name: string; path: string }[];
   /** Channel-specific reply context (chat_id, callback url, etc.). */
   replyContext: unknown;

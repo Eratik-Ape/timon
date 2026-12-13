@@ -2256,8 +2256,8 @@ async function main(): Promise<void> {
     void dialog.showMessageBox({ type: 'warning', title: DISPLAY_NAME, ...snapshotFailureDialog(unshown, uiLocale()) });
   }
 
-  // Asked once per data directory; the person's later choice in the OS stays theirs (`login-item.ts`).
-  console.log(`[desktop] open at login: ${registerLoginItemOnce(app, desktopHome, process.platform)}`);
+  // Asked once per data directory, on a new install only: an update never puts back what the person removed (`login-item.ts`).
+  console.log(`[desktop] open at login: ${registerLoginItemOnce(app, desktopHome, process.platform, firstRun)}`);
 }
 
 // The Windows logon task's launch (`windows-service-shell.ts`): nothing of the application runs.

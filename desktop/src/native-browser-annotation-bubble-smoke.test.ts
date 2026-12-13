@@ -80,7 +80,7 @@ const PAGE = '<!doctype html><meta charset="utf-8"><title>Shop</title><script>'
   const command = (action, params = {}) => engine.command({ profileId: 'work', action, ...params });
   const human = { commandActor: 'human' };
   const profile = () => engine.profiles.get('work');
-  const activeTab = () => profile().tabs.get(profile().activeTabId);
+  const activeTab = () => profile().main.tabs.get(profile().main.activeTabId);
   const overlay = () => profile().overlay;
   const waitFor = async (what, predicate) => {
     for (let i = 0; i < 240; i++) { const found = await predicate(); if (found) return found; await delay(25); }

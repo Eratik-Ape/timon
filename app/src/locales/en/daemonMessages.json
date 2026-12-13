@@ -263,6 +263,10 @@
       "title": "Permission required: `{tool}`",
       "body": "Agent {agent} requests permission to use `{tool}`.{minutes, plural, =0 {} other { Autonomous mission: with no answer within # min, automatic refusal.}}"
     },
+    "elicitation_requested": {
+      "title": "Confirmation requested: {server}",
+      "body": "Agent {agent} waits for your answer on behalf of {server}."
+    },
     "device_paired": {
       "title": "New device connected",
       "body": "\"{name}\" was paired with your account. If this was not you, revoke it in {settingsPath}."

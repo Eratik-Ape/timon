@@ -80,7 +80,7 @@ const HOSTILE = head('Hostile') + '<button id="target">Hostile</button><script>'
   const human = { commandActor: 'human' };
   const outcome = (promise) => promise.then(() => 'accepted', error => error.statusCode ?? String(error));
   const profile = () => engine.profiles.get('annotate');
-  const tabAt = (url) => [...profile().tabs.values()].find(tab => tab.view.webContents.getURL() === url);
+  const tabAt = (url) => [...profile().main.tabs.values()].find(tab => tab.view.webContents.getURL() === url);
   const waitFor = async (what, predicate) => {
     for (let i = 0; i < 200; i++) { const found = await predicate(); if (found) return found; await delay(25); }
     throw new Error('Timed out waiting for ' + what);
@@ -140,7 +140,7 @@ const HOSTILE = head('Hostile') + '<button id="target">Hostile</button><script>'
     await tap(contents, 60, 85);
     await waitFor('tap pick', async () => (await status()).pending === 2);
     report.swallowed = { seen: await page(contents, 'seen.splice(0)'), bought: await page(contents, '!!window.bought'),
-      focus: await page(contents, 'document.activeElement.nodeName'), contextMenu: profile().contextMenu };
+      focus: await page(contents, 'document.activeElement.nodeName'), contextMenu: (await command('status')).contextMenu };
 
     // The agent is refused while the user annotates; it may still read the state.
     report.agentInput = await outcome(command('input', { event: { type: 'click', x: 60, y: 35 } }));

@@ -11,6 +11,7 @@ import type { PendingPermission } from './kanban-card';
 
 export const PENDING_PERMISSION_EVENTS = [
   'permission_request', 'permission_resolved', 'permission_expired', 'permission_timeout_adapted',
+  'elicitation_request', 'elicitation_resolved',
 ] as const;
 
 type On = (type: string, fn: (event: MessageEvent) => void) => () => void;
