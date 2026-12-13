@@ -126,3 +126,32 @@ test('expiry and control revocation stay profile-scoped; shutdown parks every vi
     assert.ok(f.timers.every((timer) => timer.cleared));
   } finally { f.engine.detach(); }
 });
+
+test('a ticket presents the lane it names: switching lanes parks the other, and each lane revokes its own', async () => {
+  const f = fixture();
+  const laneId = 'm-0123456789abcdef0123456789abcdef';
+  const view = { setVisible: (_value: boolean) => {}, setBounds: (_bounds: unknown) => {}, webContents: {
+    isDestroyed: () => false, setAudioMuted: (_value: boolean) => {}, getURL: () => 'https://mission.example/', getTitle: () => 'mission',
+    navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+  } };
+  const host = { contentView: container() };
+  host.contentView.addChildView(view);
+  f.a.lanes.set(laneId, { id: laneId, host, tabs: new Map([['lane-tab', { id: 'lane-tab', view }]]), activeTabId: 'lane-tab',
+    viewport: { width: 640, height: 480 }, dialogs: new Map(), permissions: new Map() });
+  const onLane = { ...f.request('a'), viewToken: f.engine.tickets.issue('a', laneId) };
+  try {
+    f.engine.attach(f.first, onLane);
+    assert.deepEqual([...f.first.contentView.children], [view], 'the mission\'s page is shown, not the user\'s');
+    assert.ok(f.a.main.host.contentView.children.has(f.tab(f.a)));
+    await f.engine.command({ action: 'revokePresentation', profileId: 'a' });
+    assert.ok(f.first.contentView.children.has(view), 'the main lane\'s control changing hands leaves the mission lane shown');
+    f.engine.attach(f.first, f.request('a'));
+    assert.deepEqual([...f.first.contentView.children], [f.tab(f.a)]);
+    assert.ok(host.contentView.children.has(view), 'the mission lane went back to its hidden host');
+    f.engine.attach(f.first, { ...f.request('a'), viewToken: f.engine.tickets.issue('a', laneId) });
+    await f.engine.command({ action: 'revokePresentation', profileId: 'a', laneId });
+    assert.equal(f.first.contentView.children.size, 0);
+    assert.ok(host.contentView.children.has(view));
+    assert.throws(() => f.engine.attach(f.first, { ...f.request('a'), viewToken: f.engine.tickets.issue('a', 'm-ffffffffffffffffffffffffffffffff') }), /lane is not open/);
+  } finally { f.engine.detach(); }
+});

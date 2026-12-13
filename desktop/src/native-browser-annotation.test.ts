@@ -141,7 +141,7 @@ function fixture(options: Record<string, unknown> = {}) {
   const close = async () => { engine.queues.clear(); engine.profiles.clear(); await engine.close(); };
   /** As the app presents the panel: a window, its rectangle, the conversation it is open for. */
   const present = (conversation: unknown = { agent: 'timon.coder', mission: null }) => {
-    engine.presentations.set(profile.id, { profileId: profile.id, window: { isDestroyed: () => false, isFocused: () => false, contentView: { children: [] } },
+    engine.presentations.set(profile.id, { profileId: profile.id, laneId: 'main', window: { isDestroyed: () => false, isFocused: () => false, contentView: { children: [] } },
       bounds: { x: 100, y: 40, width: 640, height: 480 }, conversation, locale: 'fr', scheme: 'light' });
   };
   return { engine, profile, tabs, command, ipc, cdpCalls, methods, page, settle, close, present };
