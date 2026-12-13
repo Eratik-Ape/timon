@@ -69,6 +69,18 @@ test('presentation tickets expire, stay profile scoped and can be revoked', () =
   assert.equal(tickets.permits('project-b', third), true);
 });
 
+test('a presentation ticket names its lane, and a lane\'s tickets are revoked alone', () => {
+  const tickets = new BrowserPresentationTickets(() => 1000);
+  const main = tickets.issue('project-a');
+  const lane = tickets.issue('project-a', 'm-0123456789abcdef0123456789abcdef');
+  assert.equal(tickets.laneOf(main), 'main');
+  assert.equal(tickets.laneOf(lane), 'm-0123456789abcdef0123456789abcdef');
+  assert.throws(() => tickets.issue('project-a', '../main'), /lane/);
+  tickets.revoke('project-a', 'm-0123456789abcdef0123456789abcdef');
+  assert.equal(tickets.permits('project-a', lane), false);
+  assert.equal(tickets.permits('project-a', main), true, 'the main lane keeps its presentation');
+});
+
 test('presentation IPC accepts only the trusted window main frame and origin', () => {
   const origin = 'http://127.0.0.1:4312';
   const sender = { isWindow: true, isMainFrame: true, url: `${origin}/agents` };

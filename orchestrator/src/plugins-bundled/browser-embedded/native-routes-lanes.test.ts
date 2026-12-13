@@ -51,7 +51,9 @@ const fakeDesktop: typeof callNativeBrowser = async (profileId, command) => {
   const status = (id: string) => {
     const lane = profile.lanes.get(id);
     return { running: !!lane, profileId, ...(id === 'main' ? {} : { laneId: id }),
-      tabs: lane ? [...lane.tabs].map(([tab, url]) => ({ id: tab, url })) : [], activeTabId: lane?.active ?? null };
+      tabs: lane ? [...lane.tabs].map(([tab, url]) => ({ id: tab, url })) : [], activeTabId: lane?.active ?? null,
+      lanes: [...profile.lanes].map(([each, open]) => ({ id: each, tabCount: open.tabs.size,
+        origins: [...new Set([...open.tabs.values()].map(originOf).filter((origin) => origin && origin !== 'null'))] })) };
   };
   const warningFor = (url: string) => {
     const origin = originOf(url);
@@ -109,6 +111,10 @@ const fakeDesktop: typeof callNativeBrowser = async (profileId, command) => {
 const alice = createTestAccount(dbApi, { email: 'lanes-alice@example.test', name: 'Alice', passwordHash: 'unused' });
 const cookie = randomUUID();
 dbApi.createSession({ tokenHash: hashSessionToken(cookie), userId: alice.id, expiresAt: Date.now() + 60_000 });
+// Reads every account's profiles, but holds none of Alice's sign-ins.
+const root = createTestAccount(dbApi, { email: 'lanes-root@example.test', name: 'Root', passwordHash: 'unused', isSuperadmin: true });
+const rootCookie = randomUUID();
+dbApi.createSession({ tokenHash: hashSessionToken(rootCookie), userId: root.id, expiresAt: Date.now() + 60_000 });
 let mode: BrowserLaneMode = 'per-mission';
 const app = express();
 app.use(createDaemonAuthMiddleware({ required: true, token: 'lanes-test-daemon' }));
@@ -125,14 +131,15 @@ await once(server, 'listening');
 test.after(() => { stopWatching(); server.close(); });
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/native-browser`;
 
-type Auth = 'user' | 'daemon' | 'anonymous' | { token: string };
+type Auth = 'user' | 'root' | 'daemon' | 'anonymous' | { token: string };
 async function post(path: string, body: object, auth: Auth) {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (auth === 'user') headers.cookie = `${SESSION_COOKIE}=${cookie}`;
+  if (auth === 'root') headers.cookie = `${SESSION_COOKIE}=${rootCookie}`;
   if (auth === 'daemon') headers.authorization = 'Bearer lanes-test-daemon';
   if (typeof auth === 'object') headers.authorization = `Bearer ${auth.token}`;
   const res = await fetch(`${base}/${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
-  return { status: res.status, json: await res.json() as { result?: any; error?: string } };
+  return { status: res.status, json: await res.json() as { result?: any; error?: string; code?: string } };
 }
 function missionOn(profile: BrowserProfile): { id: string; auth: { token: string }; lane: string } {
   const id = randomUUID();
@@ -159,9 +166,9 @@ test('a mission lane is derived from the token, opened at the first command, and
   assert.equal((await post('mission/command', { action: 'navigate', url: 'https://lazy.example/' }, lazy.auth)).status, 200);
   assert.deepEqual(calls.slice(mark).map((c) => [c.command.action, c.command.laneId]),
     [['start', undefined], ['laneOpen', lazy.lane], ['navigate', lazy.lane]]);
-  // A person's lane field is dropped too: the panel drives `main`.
-  await post(`${profile.id}/command`, { action: 'status', laneId: a.lane }, 'user');
-  assert.equal(calls.at(-1)?.command.laneId, undefined);
+  // A person's lane field reaches the desktop only from the profile's owner (see the owner tests below).
+  await post(`${profile.id}/command`, { action: 'status' }, 'user');
+  assert.equal(calls.at(-1)?.command.laneId, undefined, 'the panel drives `main` by default');
   assert.equal(calls.at(-1)?.command.action, 'status');
   await routes.endMission(lazy.id);
 });
@@ -210,6 +217,70 @@ test('mission A can neither list, activate, close nor capture a tab of mission B
   assert.equal(Buffer.from(shot.json.result.data, 'base64').toString(), `${a.lane} https://a.example/`, 'A captures its own tab');
   await routes.endMission(a.id);
   await routes.endMission(b.id);
+});
+
+test('the profile\'s owner lists the lanes with their agent and watches one; a mission never sees the list', async () => {
+  const profile = createBrowserProfile({ name: 'Lanes owner', owner_user_id: alice.id });
+  const a = missionOn(profile);
+  await post('mission/command', { action: 'navigate', url: 'https://a.example/page' }, a.auth);
+
+  const listed = await post(`${profile.id}/command`, { action: 'status' }, 'user');
+  assert.equal(listed.status, 200);
+  assert.deepEqual(listed.json.result.lanes, [
+    { id: 'main', tabCount: 1, origins: [], agent: null },
+    { id: a.lane, tabCount: 1, origins: ['https://a.example'], agent: 'lanes-agent' },
+  ]);
+  const own = await post('mission/command', { action: 'status' }, a.auth);
+  assert.equal(own.json.result.lanes, undefined, 'a mission never learns which sites the other lanes have open');
+  const navigated = await post('mission/command', { action: 'navigate', url: 'https://a.example/next' }, a.auth);
+  assert.equal(navigated.json.result.lanes, undefined, 'nor through any other command');
+
+  const watched = await post(`${profile.id}/command`, { action: 'status', laneId: a.lane }, 'user');
+  assert.equal(calls.at(-1)?.command.laneId, a.lane);
+  assert.deepEqual(tabsOf(watched.json.result), ['https://a.example/next']);
+  await post(`${profile.id}/command`, { action: 'screenshot', laneId: a.lane }, 'user');
+  assert.equal(calls.at(-1)?.command.laneId, a.lane);
+
+  // Presenting the lane takes that lane's lease and revokes only that lane's presentation.
+  const mainClient = 'owner-main-client';
+  const laneClient = 'owner-lane-client';
+  assert.equal((await post(`${profile.id}/command`, { action: 'claimControl', clientId: mainClient }, 'user')).json.result.control.holder, 'you');
+  const before = calls.length;
+  const presented = await post(`${profile.id}/command`, { action: 'presentation', laneId: a.lane, clientId: laneClient }, 'user');
+  assert.equal(presented.status, 200);
+  assert.deepEqual(calls.slice(before).map((c) => [c.command.action, c.command.laneId]), [['revokePresentation', a.lane], ['presentation', a.lane]]);
+  const mainControl = await post(`${profile.id}/command`, { action: 'status', clientId: mainClient }, 'user');
+  assert.equal(mainControl.json.result.control.holder, 'you', 'watching an agent\'s tabs leaves the main lane to its controller');
+  const laneControl = await post(`${profile.id}/command`, { action: 'status', laneId: a.lane, clientId: mainClient }, 'user');
+  assert.equal(laneControl.json.result.control.holder, 'other');
+  await routes.endMission(a.id);
+});
+
+test('another person, a forged or unknown lane, and an operation of the main lane are refused before the desktop', async () => {
+  const profile = createBrowserProfile({ name: 'Lanes refusals', owner_user_id: alice.id });
+  const a = missionOn(profile);
+  await post('mission/command', { action: 'start' }, a.auth);
+  const before = calls.length;
+  const foreign = await post(`${profile.id}/command`, { action: 'status', laneId: a.lane }, 'root');
+  assert.equal(foreign.status, 403);
+  assert.equal(foreign.json.code, 'browser_lane_owner_only');
+  for (const laneId of ['m-forged', '../main', 'M-' + 'a'.repeat(32), 42]) {
+    const refused = await post(`${profile.id}/command`, { action: 'status', laneId }, 'user');
+    assert.equal(refused.status, 400, String(laneId));
+    assert.equal(refused.json.code, 'browser_lane_invalid');
+  }
+  for (const action of ['stop', 'start', 'fillCredential', 'recordStart', 'annotateStart', 'chromeSigninStatus', 'downloadDelete']) {
+    const refused = await post(`${profile.id}/command`, { action, laneId: a.lane, clientId: 'owner-refused-client' }, 'user');
+    assert.equal(refused.status, 400, action);
+    assert.equal(refused.json.code, 'browser_lane_main_only', action);
+  }
+  assert.equal((await post(`${profile.id}/command`, { action: 'status', laneId: a.lane }, 'anonymous')).status, 401);
+  assert.equal(calls.length, before, 'nothing reached the desktop');
+  // Without a lane, the superadmin still reads the profile, but not the list of what agents have open.
+  const plain = await post(`${profile.id}/command`, { action: 'status' }, 'root');
+  assert.equal(plain.status, 200);
+  assert.equal(plain.json.result.lanes, undefined);
+  await routes.endMission(a.id);
 });
 
 test('an anonymous request and the daemon token are refused before reaching the desktop', async () => {

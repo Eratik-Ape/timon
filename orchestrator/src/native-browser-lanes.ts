@@ -42,5 +42,10 @@ export function missionLanes() {
       open.delete(missionId);
       return lane;
     },
+    /** The mission behind a lane, to name its agent in the owner's panel. */
+    missionOf: (profileId: string, laneId: string): string | undefined => {
+      for (const [missionId, lane] of open) if (lane.profileId === profileId && lane.laneId === laneId) return missionId;
+      return undefined;
+    },
   };
 }

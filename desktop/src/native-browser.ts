@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { BrowserWindow, session, WebContentsView, ipcMain, type IpcMainEvent, type Rectangle, type Session, type WebContents, type WebPreferences, type DownloadItem, type NativeImage } from 'electron';
 import {
   BrowserCommandError, BrowserPresentationTickets, browserUrlOf, DEFAULT_VIEWPORT,
-  laneIdOf, MAIN_BROWSER_LANE, objectOf, profileIdOf, viewportOf,
+  laneIdOf, MAIN_BROWSER_LANE, objectOf, profileIdOf, SHARED_ORIGIN_WARNING, viewportOf,
   browserFileName, browserFileChunk, BROWSER_FILE_CHUNK_BYTES, BROWSER_MAX_FILE_BYTES,
   BROWSER_PROMPT_CHANNEL, BROWSER_RECORD_EVENT_CHANNEL, BROWSER_RECORD_STATE_CHANNEL, BROWSER_RECORD_TOGGLE_CHANNEL,
   BROWSER_ANNOTATE_EVENT_CHANNEL, BROWSER_ANNOTATE_PICK_AT_CHANNEL, BROWSER_ANNOTATE_STATE_CHANNEL, BROWSER_ANNOTATE_TOGGLE_CHANNEL,
@@ -129,7 +129,8 @@ interface PwaPin { tabId: string; anchor: string; rect: AnnotationRect | null }
 const PWA_PINS_MAX = 64;
 const ANNOTATION_ID = /^ba-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 interface Presentation {
-  profileId: string; window: BrowserWindow; bounds: Rectangle;
+  /** A window presents one lane of a profile: the user's own (`main`) or one a mission drives. */
+  profileId: string; laneId: string; window: BrowserWindow; bounds: Rectangle;
   /** What the app said of the panel it presents: the conversation it is open for, its language and scheme. */
   conversation: BubbleConversation | null; locale: string | null; scheme: BubbleScheme | null;
   timer?: ReturnType<typeof setTimeout>;
@@ -179,7 +180,7 @@ const MAX_LANES_PER_PROFILE = 4;
 const MAX_MISSION_LANE_TABS = 8;
 const LANE_IDLE_MS = 15 * 60_000;
 const MAIN_LANE_COMMANDS = new Set([
-  'start', 'stop', 'presentation', 'revokePresentation', 'chromeSigninStart', 'chromeSigninStatus',
+  'start', 'stop', 'chromeSigninStart', 'chromeSigninStatus',
   'chromeSigninFinish', 'chromeSigninCancel', ...RECORDING_CONTROL_COMMANDS, 'recordStatus', ...ANNOTATION_CONTROL_COMMANDS,
 ]);
 /** A crashed tab is reloaded at most this many times a minute; past it, only a navigation brings it back. */
@@ -510,7 +511,8 @@ export class NativeBrowserEngine {
    */
   private bubbleFor(profile: ProfileSession, tab: BrowserTab): AnnotationBubbleController | null {
     const presentation = this.presentations.get(profile.id) ?? null;
-    if (presentation?.profileId !== profile.id || presentation.window.isDestroyed() || profile.main.activeTabId !== tab.id) return null;
+    if (presentation?.profileId !== profile.id || presentation.laneId !== MAIN_BROWSER_LANE
+      || presentation.window.isDestroyed() || profile.main.activeTabId !== tab.id) return null;
     if (!profile.overlay) {
       profile.overlay = new AnnotationOverlay({
         preload: fileURLToPath(new URL('./native-browser-bubble-preload.cjs', import.meta.url)),
@@ -544,7 +546,8 @@ export class NativeBrowserEngine {
   private bubbleHost(profile: ProfileSession): BubbleHost {
     const presented = () => {
       const presentation = this.presentations.get(profile.id) ?? null;
-      return presentation?.profileId === profile.id && !presentation.window.isDestroyed() ? presentation : null;
+      return presentation?.profileId === profile.id && presentation.laneId === MAIN_BROWSER_LANE
+        && !presentation.window.isDestroyed() ? presentation : null;
     };
     return {
       profileId: profile.id,
@@ -972,7 +975,21 @@ export class NativeBrowserEngine {
       audioMuted: lane?.audioMuted ?? true,
       recording: this.recordingStatus(main),
       annotation: this.annotationStatus(main),
+      // Every lane of the profile, for its owner's panel: the daemon drops the list for anyone else.
+      lanes: profile && !profile.stopping ? [profile.main, ...profile.lanes.values()].map((each) => ({
+        id: each.id, tabCount: each.tabs.size, origins: this.laneOrigins(each),
+      })) : [],
     };
+  }
+
+  /** The sites a lane has open, as origins: enough to tell two lanes on one site, never a path. */
+  private laneOrigins(lane: Lane): string[] {
+    const origins = new Set<string>();
+    for (const tab of lane.tabs.values()) {
+      const url = URL.parse(tab.view.webContents.isDestroyed() ? '' : tab.view.webContents.getURL() || tab.pendingUrl || '');
+      if (url && (url.protocol === 'http:' || url.protocol === 'https:')) origins.add(url.origin);
+    }
+    return [...origins];
   }
 
   private requireProfile(profileId: string): ProfileSession {
@@ -1020,14 +1037,15 @@ export class NativeBrowserEngine {
       return { ...this.status(profileId), ...(recording && body.commandActor === 'human' ? { recordingResult: recording } : {}) };
     }
     if (body.action === 'revokePresentation') {
-      this.tickets.revoke(profileId);
+      // The control of one lane changed hands: the other lanes keep their presentation.
+      this.tickets.revoke(profileId, laneId);
       const revoked = this.profiles.get(profileId);
-      if (revoked) {
-        revoked.main.audioMuted = true;
-        for (const tab of revoked.main.tabs.values()) if (!tab.view.webContents.isDestroyed()) tab.view.webContents.setAudioMuted(true);
+      if (revoked && lane) {
+        lane.audioMuted = true;
+        for (const tab of lane.tabs.values()) if (!tab.view.webContents.isDestroyed()) tab.view.webContents.setAudioMuted(true);
+        if (this.presentedOn(revoked, lane)) this.detachProfile(profileId);
       }
-      this.detachProfile(profileId);
-      return this.status(profileId);
+      return this.status(profileId, laneId);
     }
     if (body.action === 'chromeSigninStatus') return this.chromeSignin.status(profileId);
     if (body.action === 'chromeSigninFinish') return this.chromeSignin.finish(profileId);
@@ -1153,7 +1171,7 @@ export class NativeBrowserEngine {
       case 'resize': {
         lane.viewport = viewportOf(body);
         // A remote client changing the viewport must not leave a native panel at the old size.
-        const presentation = lane === profile.main ? this.presentations.get(profileId) : undefined;
+        const presentation = this.presentedOn(profile, lane);
         if (presentation
           && (presentation.bounds.width !== lane.viewport.width || presentation.bounds.height !== lane.viewport.height)) {
           this.detachProfile(profileId);
@@ -1227,7 +1245,7 @@ export class NativeBrowserEngine {
           ?? result.exceptionDetails.text ?? 'Browser evaluation failed.', 422);
         return { result: result.result?.value ?? null };
       }
-      case 'presentation': return { viewToken: this.tickets.issue(profileId) };
+      case 'presentation': return { viewToken: this.tickets.issue(profileId, laneId) };
       case 'consoleList': return (await this.devtools(tab)).listConsole(body);
       case 'consoleGet': {
         const message = (await this.devtools(tab)).getConsole(body.msgid);
@@ -1242,7 +1260,7 @@ export class NativeBrowserEngine {
       default: throw new BrowserCommandError('Unknown browser command.');
     }
     if (lane.stopping) throw new BrowserCommandError('The browser lane was closed.', 404);
-    return { ...this.status(profileId, laneId), ...(warning ? { warning } : {}) };
+    return { ...this.status(profileId, laneId), ...(warning ? { warning, warningCode: SHARED_ORIGIN_WARNING } : {}) };
   }
 
   private sharedOriginWarning(profile: ProfileSession, lane: Lane, url: string): string | undefined {
@@ -1419,6 +1437,9 @@ export class NativeBrowserEngine {
     this.queues.delete(`${profile.id}:${laneId}`);
     const lane = profile.lanes.get(laneId);
     if (!lane) return;
+    // A panel watching the lane loses it with its tabs, and no ticket may present it again.
+    if (this.presentedOn(profile, lane)) this.detachProfile(profile.id);
+    this.tickets.revoke(profile.id, laneId);
     profile.lanes.delete(laneId);
     this.destroyLane(profile, lane);
   }
@@ -1605,7 +1626,7 @@ export class NativeBrowserEngine {
     };
     lane.dialogs.set(id, pending);
     this.signalUi(tab);
-    if (lane === profile.main) this.detachProfile(profile.id);
+    if (this.presentedOn(profile, lane)) this.detachProfile(profile.id);
   }
 
   private installInteractionHandlers(profile: ProfileSession, lane: Lane, tab: BrowserTab): void {
@@ -1637,7 +1658,7 @@ export class NativeBrowserEngine {
             }, 'cdp');
         }
         this.signalUi(tab);
-        if (lane === profile.main) this.detachProfile(profile.id);
+        if (this.presentedOn(profile, lane)) this.detachProfile(profile.id);
         return;
       }
       if (method === 'Page.javascriptDialogClosed') {
@@ -1652,14 +1673,14 @@ export class NativeBrowserEngine {
       lane.fileChooser = { id: randomUUID(), tabId: tab.id,
         multiple: params.mode === 'selectMultiple', backendNodeId: params.backendNodeId };
       this.signalUi(tab);
-      if (lane === profile.main) this.detachProfile(profile.id);
+      if (this.presentedOn(profile, lane)) this.detachProfile(profile.id);
     });
     contents.on('context-menu', (event, params) => {
       event.preventDefault();
       lane.contextMenu = { id: randomUUID(), tabId: tab.id, x: params.x, y: params.y,
         selectionText: params.formControlType === 'input-password' ? '' : params.selectionText.slice(0, 100_000),
         linkURL: /^https?:/.test(params.linkURL) ? params.linkURL : '', isEditable: params.isEditable };
-      if (lane === profile.main) this.detachProfile(profile.id);
+      if (this.presentedOn(profile, lane)) this.detachProfile(profile.id);
     });
     const discardRequests = () => {
       for (const [id, pending] of lane.dialogs) {
@@ -1704,7 +1725,7 @@ export class NativeBrowserEngine {
     pending.timer.unref();
     lane.permissions.set(id, pending);
     this.signalUi(tab);
-    if (lane === profile.main) this.detachProfile(profileId);
+    if (this.presentedOn(profile, lane)) this.detachProfile(profileId);
   }
 
   private completePermission(lane: Lane, pending: BrowserPermission, allow: boolean): void {
@@ -2025,8 +2046,8 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
 
   private activate(profile: ProfileSession, lane: Lane, tabId: string): void {
     this.tabId(lane, tabId);
+    if (this.presentedOn(profile, lane)) this.parkPresented(profile);
     if (lane === profile.main) {
-      if (this.presentations.has(profile.id)) this.parkPresented(profile);
       if (lane.activeTabId !== tabId) this.recordStep(profile, { t: Date.now(), type: 'switchTab', tabId });
       if (profile.annotation?.active && profile.annotation.tabId !== tabId) this.stopAnnotation(profile, 'tab-change');
     }
@@ -2038,7 +2059,7 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
   private presentActive(profile: ProfileSession, lane: Lane): void {
     if (lane.stopping) return;
     const active = this.active(lane);
-    const presentation = lane === profile.main ? this.presentations.get(profile.id) : undefined;
+    const presentation = this.presentedOn(profile, lane);
     for (const tab of lane.tabs.values()) tab.view.setVisible(tab === active);
     if (presentation && !presentation.window.isDestroyed()) {
       lane.host.contentView.removeChildView(active.view);
@@ -2052,10 +2073,17 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
     }
   }
 
+  /** The presentation showing this lane, if any: a window presents one lane of a profile at a time. */
+  private presentedOn(profile: ProfileSession, lane: Lane): Presentation | undefined {
+    const presentation = this.presentations.get(profile.id);
+    return presentation?.profileId === profile.id && presentation.laneId === lane.id ? presentation : undefined;
+  }
+
   private parkPresented(profile: ProfileSession): void {
     const presentation = this.presentations.get(profile.id) ?? null;
     if (!presentation || presentation.profileId !== profile.id) return;
-    const lane = profile.main;
+    const lane = presentation.laneId === MAIN_BROWSER_LANE ? profile.main : profile.lanes.get(presentation.laneId);
+    if (!lane) return;
     const active = lane.tabs.get(lane.activeTabId);
     if (!active) return;
     if (!presentation.window.isDestroyed()) presentation.window.contentView.removeChildView(active.view);
@@ -2064,7 +2092,7 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
   }
 
   private removeView(profile: ProfileSession, lane: Lane, tab: BrowserTab): void {
-    const presentation = lane === profile.main ? this.presentations.get(profile.id) : undefined;
+    const presentation = this.presentedOn(profile, lane);
     if (presentation && !presentation.window.isDestroyed()) {
       presentation.window.contentView.removeChildView(tab.view);
     }
@@ -2079,7 +2107,10 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
       throw new BrowserCommandError('Browser presentation ticket is invalid or expired.', 403);
     }
     const profile = this.requireProfile(profileId);
-    const viewport = profile.main.viewport;
+    const laneId = this.tickets.laneOf(request.viewToken as string);
+    const lane = this.laneOf(profile, laneId);
+    if (!lane) throw new BrowserCommandError('The requested browser lane is not open.', 404);
+    const viewport = lane.viewport;
     const raw = objectOf(request.bounds);
     const bounds = { x: raw.x, y: raw.y, width: raw.width, height: raw.height };
     if (Object.values(bounds).some((n) => typeof n !== 'number' || !Number.isFinite(n))) {
@@ -2096,17 +2127,19 @@ ${CHROME_SHIM_SOURCE}`, runImmediately: true,
     const locale = typeof request.locale === 'string' && /^[a-z]{2}(?:-[A-Za-z0-9]{2,8})?$/.test(request.locale) ? request.locale : null;
     const scheme = request.scheme === 'light' || request.scheme === 'dark' ? request.scheme : null;
     // The app renews the presentation every 25 s: the bubble being typed in keeps its view and the keyboard.
-    const same = this.presentations.get(profileId)?.window === window;
+    const previous = this.presentations.get(profileId);
+    const same = previous?.window === window && previous.laneId === laneId;
     const typing = same && profile.overlay?.bubbleContents?.isFocused() === true;
     // A window has one panel; a profile's active tab can belong to only one window.
     for (const [id, presented] of this.presentations) {
       if (id !== profileId && presented.window === window) this.detachProfile(id);
     }
     this.detachProfile(profileId, { keepOverlay: same, refocus: !same });
-    const presentation: Presentation = { profileId, window, bounds: rectangle, conversation: conversationOf(request.conversation), locale, scheme };
+    const presentation: Presentation = { profileId, laneId, window, bounds: rectangle, conversation: conversationOf(request.conversation), locale, scheme };
     this.presentations.set(profileId, presentation);
-    this.presentActive(profile, profile.main);
-    if (profile.overlay) {
+    this.presentActive(profile, lane);
+    // The annotation bubble and its pins belong to the user's own lane.
+    if (profile.overlay && lane === profile.main) {
       profile.overlay.attach(window);
       profile.bubble?.setLocale(this.bubbleLocale(presentation));
       profile.bubble?.layout();

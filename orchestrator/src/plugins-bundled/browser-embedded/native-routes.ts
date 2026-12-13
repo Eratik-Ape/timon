@@ -47,6 +47,17 @@ const humanOnly = new Set(['presentation', 'claimControl', 'releaseControl', 'pe
   ...annotationCommands]);
 // What the profile's owner alone may do, like its saved passwords.
 const ownerOnly = new Set(['listCredentials', 'fillCredential', 'saveCredentialFromPage', 'recordStart', 'recordStop', ...annotationCommands]);
+/**
+ * What the profile's owner may do in a mission's lane from the panel: watch it and lend a hand.
+ * The rest (starting the profile, passwords, recording, annotating, streaming) stays on `main`.
+ * `app/src/lib/native-browser.ts` repeats this list.
+ */
+const ownerLaneCommands = new Set(['status', 'screenshot', 'presentation', 'claimControl', 'releaseControl',
+  'navigate', 'back', 'forward', 'reload', 'resize', 'input', 'newTab', 'activateTab', 'closeTab',
+  'dialogRespond', 'permissionRespond', 'contextMenuDismiss', 'clipboardRead', 'clipboardPaste', 'audio',
+  'fileUploadBegin', 'fileUploadChunk', 'fileUploadCommit', 'fileUploadCancel']);
+/** The lanes a person may name: the main lane, or one the daemon derived for a mission. */
+const ownerLaneId = /^(?:main|m-[a-f0-9]{32})$/;
 
 /**
  * Who the desktop sees behind a command. It trusts `commandActor: 'human'` to let a command
@@ -69,7 +80,7 @@ const chromeSigninUrl = z.string().max(16_384).refine((value) => {
   try { return ['http:', 'https:'].includes(new URL(value).protocol); } catch { return false; }
 }).optional();
 
-export const NATIVE_COMMAND_SETS = Object.freeze({ commands, reads, humanOnly, ownerOnly });
+export const NATIVE_COMMAND_SETS = Object.freeze({ commands, reads, humanOnly, ownerOnly, ownerLaneCommands });
 
 function operatorOnly(req: Request): void {
   if (!req.auth || req.auth.kind === 'api-token') throw new NativeBrowserError(apiError('browser_sign_in_required', 'This operation requires a signed-in user.'), 403);
@@ -202,7 +213,42 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
     }
     return { id: `user:${viewerFromRequest(req)?.id ?? 'operator'}:${clientId}`, kind: 'human' };
   };
-  const runCommand = async (req: Request, profile: BrowserProfile): Promise<unknown> => {
+  const isOwner = (req: Request, profile: BrowserProfile): boolean =>
+    isPersonAuth(req.auth) && profile.owner_user_id === (req.auth.user?.id ?? null);
+  /**
+   * The lane a person's panel watches: `null` for the main lane. Only the profile's owner may
+   * name another, and only one the daemon derived for a mission. A token's value is never read:
+   * a mission's lane comes from the token alone.
+   */
+  const watchedLane = (req: Request, profile: BrowserProfile, action: string): string | null => {
+    const requested: unknown = req.body?.laneId;
+    if (requested === undefined || requested === null || requested === MAIN_BROWSER_LANE || !isPersonAuth(req.auth)) return null;
+    if (!isOwner(req, profile)) throw new NativeBrowserError(apiError('browser_lane_owner_only', 'Only the owner of this browser profile can watch an agent\'s tabs.'), 403);
+    if (typeof requested !== 'string' || !ownerLaneId.test(requested)) throw new NativeBrowserError(apiError('browser_lane_invalid', 'Invalid browser lane.'));
+    if (!ownerLaneCommands.has(action)) throw new NativeBrowserError(apiError('browser_lane_main_only', 'This browser operation is only available on your own tabs.'));
+    return requested;
+  };
+  /**
+   * Names the agent behind each lane for the profile's owner, and drops the list for anyone else:
+   * a mission never learns which sites the others have open.
+   */
+  const shapeLanes = (req: Request, profile: BrowserProfile, result: unknown): unknown => {
+    if (!result || typeof result !== 'object' || !('lanes' in result)) return result;
+    const { lanes: listed, ...rest } = result as Record<string, unknown>;
+    if (!isOwner(req, profile) || !Array.isArray(listed)) return rest;
+    const db = scopedDb(viewerFromRequest(req));
+    return { ...rest, lanes: listed.flatMap((lane: unknown) => {
+      if (!lane || typeof lane !== 'object') return [];
+      const { id, tabCount, origins } = lane as Record<string, unknown>;
+      if (typeof id !== 'string') return [];
+      const missionId = id === MAIN_BROWSER_LANE ? undefined : lanes.missionOf(profile.id, id);
+      const agent = missionId ? db.getMission(missionId)?.agent_name ?? null : null;
+      return [{ id, tabCount: typeof tabCount === 'number' ? tabCount : 0,
+        origins: Array.isArray(origins) ? origins.filter((origin): origin is string => typeof origin === 'string') : [], agent }];
+    }) };
+  };
+  const runCommand = async (req: Request, profile: BrowserProfile): Promise<unknown> => shapeLanes(req, profile, await runLaneCommand(req, profile));
+  const runLaneCommand = async (req: Request, profile: BrowserProfile): Promise<unknown> => {
     const action = req.body?.action;
     if (typeof action !== 'string' || !commands.has(action)) throw new NativeBrowserError(apiError('browser_command_unknown', 'Unknown browser command.'));
     if (req.auth?.kind === 'api-token' && humanOnly.has(action)) {
@@ -235,18 +281,24 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
     // The lane is the daemon's, from the token, like the profile: a caller's value is never read.
     delete command.laneId;
     const lane = laneOf(req);
-    const queue = `${profile.id}:${lane ?? MAIN_BROWSER_LANE}`;
+    const watched = lane ? null : watchedLane(req, profile, action);
+    if (watched) command.laneId = watched;
+    const target = lane ?? watched ?? MAIN_BROWSER_LANE;
+    const queue = `${profile.id}:${target}`;
+    // One human controller per lane: watching an agent's tabs leaves the user's own to their other device.
+    const lease = `${profile.id}:${target}`;
+    const revokeTarget = target === MAIN_BROWSER_LANE ? {} : { laneId: target };
     if (lane) {
       const missionId = req.auth!.missionId!;
       // `start` and `stop` act on the profile's main lane: for a mission, they open and close its own.
       if (action === 'start') {
         const opened = await openLane(profile, missionId, lane);
-        return { ...(opened as Record<string, unknown>), control: controls.status(profile.id, actor) };
+        return { ...(opened as Record<string, unknown>), control: controls.status(lease, actor) };
       }
       if (action === 'stop') {
         lanes.forget(missionId);
         const closed = await call(profile.id, { action: 'laneClose', laneId: lane, commandActor: 'agent' });
-        return { ...(closed as Record<string, unknown>), control: controls.status(profile.id, actor) };
+        return { ...(closed as Record<string, unknown>), control: controls.status(lease, actor) };
       }
       // The recording belongs to the profile, on the main lane; everything else to the mission's.
       if (action !== 'recordStatus') {
@@ -265,29 +317,29 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
     const human = actor?.kind === 'human';
     // A page can be waiting inside another command for its dialog answer.
     // The established controller must be able to respond without waiting for that queue.
-    if (['dialogRespond', 'permissionRespond'].includes(action) && (!human || controls.status(profile.id, actor).holder === 'you')) {
-      if (human) controls.renew(profile.id, actor!);
+    if (['dialogRespond', 'permissionRespond'].includes(action) && (!human || controls.status(lease, actor).holder === 'you')) {
+      if (human) controls.renew(lease, actor!);
       const result = await call(profile.id, command);
       return result && typeof result === 'object' && 'running' in result
-        ? { ...result, control: controls.status(profile.id, actor) } : result;
+        ? { ...result, control: controls.status(lease, actor) } : result;
     }
     if (reads.has(action)) {
-      if (human) controls.renew(profile.id, actor!);
+      if (human) controls.renew(lease, actor!);
       const result = await call(profile.id, command);
-      if (action === 'status' || action === 'start') return { ...(result as Record<string, unknown>), control: controls.status(profile.id, actor) };
+      if (action === 'status' || action === 'start') return { ...(result as Record<string, unknown>), control: controls.status(lease, actor) };
       return result;
     }
     return serial(queue, async () => {
       if (action === 'releaseControl') {
-        controls.release(profile.id, actor!);
-        await call(profile.id, { action: 'revokePresentation' });
-        return { control: controls.status(profile.id, actor) };
+        controls.release(lease, actor!);
+        await call(profile.id, { action: 'revokePresentation', ...revokeTarget });
+        return { control: controls.status(lease, actor) };
       }
       if (human) {
-        const changed = controls.acquire(profile.id, actor!, action === 'claimControl');
-        if (changed) await call(profile.id, { action: 'revokePresentation' });
+        const changed = controls.acquire(lease, actor!, action === 'claimControl');
+        if (changed) await call(profile.id, { action: 'revokePresentation', ...revokeTarget });
       }
-      if (action === 'claimControl') return { control: controls.status(profile.id, actor) };
+      if (action === 'claimControl') return { control: controls.status(lease, actor) };
       // Plaintext is read only inside these helpers. Caller-provided secrets or
       // scripts never cross this public command boundary into the provider.
       if (action === 'fillCredential' && isRequestedCredentialId(req.body?.credentialId)) {
@@ -308,7 +360,7 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
         if (action === 'annotatePick') return answer;
         const { annotation: _annotation, ...rest } = (result && typeof result === 'object' ? result : {}) as Record<string, unknown>;
         return { ...rest, annotation: annotationStateOf(result), ...answer,
-          ...('running' in rest ? { control: controls.status(profile.id, actor) } : {}) };
+          ...('running' in rest ? { control: controls.status(lease, actor) } : {}) };
       }
       if (action === 'stop') await collectPendingAnnotations(profile);
       if (action === 'stop' && command.commandActor !== 'human') await collectFinishedRecording(profile, req);
@@ -316,10 +368,10 @@ export function registerNativeBrowserRoutes(app: Router, deps: {
       if (action === 'stop' && result && typeof result === 'object' && 'recordingResult' in result) {
         const { recordingResult, ...rest } = result as Record<string, unknown>;
         const saved = recordingResult ? saveBrowserRecording(profile, recordingResult, recordingOriginOf(req)) : null;
-        return { ...rest, ...(saved ? { recordingSaved: { id: saved.id } } : {}), control: controls.status(profile.id, actor) };
+        return { ...rest, ...(saved ? { recordingSaved: { id: saved.id } } : {}), control: controls.status(lease, actor) };
       }
       return result && typeof result === 'object' && 'running' in result
-        ? { ...result, control: controls.status(profile.id, actor) } : result;
+        ? { ...result, control: controls.status(lease, actor) } : result;
     });
   };
   /**

@@ -48,7 +48,8 @@ class FakeWindow {
 interface TestTab { id: string; view: FakeView }
 interface TestLane { host: FakeWindow; lastActivity: number; tabs: Map<string, TestTab> }
 interface TestProfile { main: TestLane; lanes: Map<string, TestLane> }
-interface BrowserStatus { profileId: string; running: boolean; activeTabId: string; tabs: Array<{ id: string }>; warning?: string }
+interface BrowserStatus { profileId: string; running: boolean; activeTabId: string; tabs: Array<{ id: string }>; warning?: string;
+  warningCode?: string; lanes?: Array<{ id: string; tabCount: number; origins: string[] }>; viewToken?: string }
 interface TestEngine {
   profiles: Map<string, TestProfile>;
   command(body: Record<string, unknown>): Promise<BrowserStatus>;
@@ -131,7 +132,16 @@ test('active tabs and tab ownership stay local while the same-origin warning all
     const page = await command('newTab', 'first', { url: 'https://example.test/one' });
     assert.notEqual(page.activeTabId, first.activeTabId);
     assert.equal(page.warning, undefined);
-    assert.match((await command('newTab', 'second', { url: 'https://example.test/two' })).warning ?? '', /share site data/);
+    const shared = await command('newTab', 'second', { url: 'https://example.test/two' });
+    assert.match(shared.warning ?? '', /share site data/);
+    assert.equal(shared.warningCode, 'shared_origin', 'an interface translates the code, not the sentence');
+    // Every lane is listed with its sites, origins only, for the owner's panel to choose from.
+    // Through JSON, as the daemon reads it: the engine runs in another realm.
+    assert.deepEqual(JSON.parse(JSON.stringify((await command('status')).lanes)), [
+      { id: 'main', tabCount: 1, origins: [] },
+      { id: 'first', tabCount: 2, origins: ['https://example.test'] },
+      { id: 'second', tabCount: 2, origins: ['https://example.test'] },
+    ]);
     assert.equal((await command('activateTab', 'first', { tabId: first.activeTabId })).activeTabId, first.activeTabId);
     for (const action of ['activateTab', 'closeTab']) {
       await assert.rejects(command(action, 'second', { tabId: first.activeTabId }), (error: unknown) => {
@@ -144,9 +154,11 @@ test('active tabs and tab ownership stay local while the same-origin warning all
     assert.equal((await command('status', 'first')).tabs.length, 2);
     assert.equal((await command('status', 'second')).tabs.length, 2);
     assert.notEqual((await command('status', 'second')).activeTabId, second.activeTabId);
-    for (const action of ['stop', 'presentation', 'recordStart', 'annotateStart']) {
+    for (const action of ['stop', 'recordStart', 'annotateStart']) {
       await assert.rejects(command(action, 'first', { commandActor: 'human' }), hasStatus(403));
     }
+    // The owner's panel may present a mission's lane: the ticket names it.
+    assert.match((await command('presentation', 'first', { commandActor: 'human' })).viewToken, /^[a-f0-9]{48}$/);
   } finally { await close(); }
 });
 

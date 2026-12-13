@@ -27,7 +27,49 @@ export type NativeBrowserStatus = {
   downloads?: Array<{ id: string; name: string; mimeType: string; size: number; receivedBytes: number; state: string; url: string; createdAt: string }>;
   contextMenu?: { id: string; tabId: string; x: number; y: number; selectionText: string; linkURL: string; isEditable: boolean } | null;
   audioMuted?: boolean;
+  /** Every set of tabs of the profile, for its owner only: the daemon drops the list for anyone else. */
+  lanes?: NativeBrowserLane[];
+  /** Set by a command that opened a site another set of tabs has open (`shared_origin`). */
+  warningCode?: string;
 };
+
+/** A set of tabs of a profile: the user's own (`main`), or one a mission drives, named by its agent. */
+export type NativeBrowserLane = { id: string; tabCount: number; origins: string[]; agent: string | null };
+
+export const MAIN_BROWSER_LANE = 'main';
+export const SHARED_ORIGIN_WARNING = 'shared_origin';
+
+/**
+ * What the panel may do in a mission's tabs: watch them and lend a hand. Everything else (starting
+ * the profile, passwords, recording, downloads) goes to the user's own tabs. The daemon keeps the
+ * same list (`ownerLaneCommands`, browser-embedded/native-routes.ts) and refuses the rest.
+ */
+export const BROWSER_LANE_COMMANDS: ReadonlySet<string> = new Set(['status', 'screenshot', 'presentation', 'claimControl', 'releaseControl',
+  'navigate', 'back', 'forward', 'reload', 'resize', 'input', 'newTab', 'activateTab', 'closeTab',
+  'dialogRespond', 'permissionRespond', 'contextMenuDismiss', 'clipboardRead', 'clipboardPaste', 'audio',
+  'fileUploadBegin', 'fileUploadChunk', 'fileUploadCommit', 'fileUploadCancel']);
+
+/** The body of a command sent while watching `lane`: only a lane command names it. */
+export function laneCommandInput(action: string, lane: string, input: Record<string, unknown>): Record<string, unknown> {
+  return lane !== MAIN_BROWSER_LANE && BROWSER_LANE_COMMANDS.has(action) ? { ...input, laneId: lane } : input;
+}
+
+export function laneLabel(lane: NativeBrowserLane): string {
+  if (lane.id === MAIN_BROWSER_LANE) return t('browserPanel.native.lanes.yours');
+  return lane.agent ?? t('browserPanel.native.lanes.agent');
+}
+
+/**
+ * The sites open in two sets of tabs at once, by host: they share sign-ins and stored data, so two
+ * agents on one site can undo each other's work (a draft, a basket).
+ */
+export function sharedLaneSites(lanes: NativeBrowserLane[] | undefined): string[] {
+  const seen = new Map<string, number>();
+  for (const lane of lanes ?? []) for (const origin of new Set(lane.origins)) seen.set(origin, (seen.get(origin) ?? 0) + 1);
+  return [...seen].filter(([, count]) => count > 1).map(([origin]) => {
+    try { return new URL(origin).host; } catch { return origin; }
+  });
+}
 export type BrowserShot = { data: string; mimeType: string; width: number; height: number };
 
 /**
