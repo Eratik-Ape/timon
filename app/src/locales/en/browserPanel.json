@@ -112,7 +112,8 @@
         "agent": "An agent",
         "tabCount": "{count, plural, one {# tab} other {# tabs}}",
         "watching": "Showing {agent}'s tabs",
-        "sharedSite": "Two sets of tabs are on {site}: they share its sign-ins and saved data, and can undo each other's work.",
+        "sharedSite": "{site} is open in two sets of tabs",
+        "sharedSiteHint": "Two sets of tabs on one site share its sign-ins and saved data, and can undo each other's work.",
         "sharedSiteNow": "Another set of tabs is on this site: they share its sign-ins and saved data.",
         "ended": "The agent's tabs closed: back to yours."
       }
