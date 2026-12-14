@@ -225,6 +225,7 @@ import { regionalTag } from '@/lib/intl';
 import { BRAND } from '@/lib/brand';
 import { formatMsgTime } from '@/lib/message-time';
 import { draftKey, textWithQuotes, useComposerDraft, useComposerQuotes } from '@/lib/composer-draft';
+import { useComposerFiles, useComposerImages } from '@/lib/composer-attachments';
 import {
   attachmentPreviewUrl,
   attachmentsForTurn,
@@ -1673,8 +1674,10 @@ export function ChatClient({
   /** Images pasted from the clipboard (or attached via the paperclip).
    *  Stored as base64 + media type so they can be POSTed inline with the
    *  next user turn. `previewUrl` is a transient blob:// for the
-   *  composer thumbnail row — revoked when the image is removed. */
-  const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
+   *  composer thumbnail row — revoked when the image is removed. Kept per
+   *  conversation like the text draft: opening another one and coming back
+   *  finds them again. */
+  const [pendingImages, setPendingImages] = useComposerImages(draftOwner);
   /** Read by the add callbacks to know what the message already carries,
    *  without recreating them at every change. */
   const pendingImagesRef = useRef<PendingImage[]>([]);
@@ -1726,8 +1729,9 @@ export function ChatClient({
   /** Everything that is NOT an image: the model has no inline block for a
    *  PDF or a .pptx, so those travel as bytes the daemon writes to disk and
    *  the agent opens with its own tools. Same row also holds the long
-   *  clipboard pastes pulled out of the input. */
-  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
+   *  clipboard pastes pulled out of the input. Kept per conversation, as the
+   *  images above. */
+  const [pendingFiles, setPendingFiles] = useComposerFiles(draftOwner);
   const pendingFilesRef = useRef<PendingFile[]>([]);
   pendingFilesRef.current = pendingFiles;
   /** Does the backend of the next turn take files other than images? Kept in a
